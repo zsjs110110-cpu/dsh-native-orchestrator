@@ -20,7 +20,7 @@ test('the bundle manifest points at its patch, client and display resources', as
   assert.equal(pkg.exports['./locale/*.json'], './locale/*.json')
   assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')
   assert.equal(pkg.dsh.client.platform, 'web')
-  assert.equal(pkg.dsh.client.immediately, true)
+  assert.equal('immediately' in pkg.dsh.client, false)
   assert.equal(Array.isArray(pkg.dsh.client.inject), true)
   for (const required of ['index.js', 'client.js', 'cordis.patch.yml', 'README.md', 'LICENSE', 'icon.svg']) {
     assert.equal(pkg.files.includes(required), true, `files is missing ${required}`)

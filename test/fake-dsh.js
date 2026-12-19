@@ -251,6 +251,15 @@ export function createHarness(options = {}) {
     installed = true
   }
 
+  async function restart(config = {}) {
+    for (const agent of [...agents]) agent._internal.disposeAll()
+    for (const dispose of [...rootEffects].reverse()) dispose()
+    rootEffects.length = 0
+    installed = false
+    projection = undefined
+    await install(config)
+  }
+
   async function sendCommand(agent, line) {
     if (!line.startsWith('/')) throw new Error('command line must begin with /')
     const match = /^\/([^\s]+)(.*)$/s.exec(line)
@@ -370,6 +379,7 @@ export function createHarness(options = {}) {
   return {
     ctx,
     install,
+    restart,
     createAgent,
     removeAgent,
     sendCommand,

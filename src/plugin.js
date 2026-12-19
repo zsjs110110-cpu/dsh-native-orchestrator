@@ -327,7 +327,6 @@ export async function apply(ctx, rawConfig) {
       let state = stateOf(agent)
 
       if (event?.type === 'turn/start') {
-        record.errorStreak = 0
         record.frictionLatched = false
         record.reviewPending = false
         record.resetCommandId = null
@@ -335,7 +334,6 @@ export async function apply(ctx, rawConfig) {
           trySelect(agent, state.planner, 'turn/start reset to Planner')
         }
       } else if (event?.type === 'turn/end') {
-        record.errorStreak = 0
         record.frictionLatched = false
         record.reviewPending = false
         const failure = event.data?.reason?.kind === 'error' ? event.data.reason.error : null
@@ -366,7 +364,6 @@ export async function apply(ctx, rawConfig) {
           && event.data?.commandId === record.resetCommandId
         ) {
           if (event.data.kind === 'success') {
-            record.errorStreak = 0
             record.frictionLatched = false
             record.reviewPending = false
           }
@@ -376,7 +373,6 @@ export async function apply(ctx, rawConfig) {
 
       state = stateOf(agent)
       if (!isOrchestratorActive(state)) {
-        record.errorStreak = 0
         record.frictionLatched = false
         record.reviewPending = false
       }
@@ -392,17 +388,16 @@ export async function apply(ctx, rawConfig) {
     try {
       const state = stateOf(agent)
       if (!isOrchestratorActive(state)) {
-        record.errorStreak = 0
         record.frictionLatched = false
         return
       }
 
       const failed = result?.isError === true
-      record.errorStreak = failed ? record.errorStreak + 1 : 0
       if (!failed) {
         if (exec?.name === TOOL_HANDOFF) record.frictionLatched = false
         return
       }
+      if (exec?.name === TOOL_HANDOFF || exec?.name === TOOL_REPLAN) return
 
       if (record.frictionLatched) return
       if (state.frictionLatch) {
@@ -410,7 +405,9 @@ export async function apply(ctx, rawConfig) {
         return
       }
       if (nextRoleOf(state) !== 'executor' || lastRoleOf(state) !== 'executor') return
-      if (record.errorStreak < config.frictionThreshold) return
+      // tools/result 在 durable 追加之前触发，因此 projection 里的计数还不含本次失败。
+      const streak = state.consecutiveErrorResults + 1
+      if (streak < config.frictionThreshold) return
 
       record.frictionLatched = true
       if (!trySelect(agent, state.planner, 'repeated tool errors returned to Planner')) {
@@ -420,7 +417,7 @@ export async function apply(ctx, rawConfig) {
       try {
         agent.inject(
           makeUserMessage(
-            buildFrictionMessage(record.errorStreak, config.frictionThreshold),
+            buildFrictionMessage(streak, config.frictionThreshold),
             FRICTION_SOURCE,
           ),
         )
@@ -478,7 +475,6 @@ export async function apply(ctx, rawConfig) {
       effectDispose: null,
       disposers: [],
       toolDisposers: [],
-      errorStreak: 0,
       frictionLatched: false,
       reviewPending: false,
       resetCommandId: null,
@@ -528,7 +524,9 @@ export async function apply(ctx, rawConfig) {
           required: true,
           text: () => {
             try {
-              return buildOrchestratorContext(stateOf(agent), config)
+              return buildOrchestratorContext(stateOf(agent), config, {
+                reviewPending: record.reviewPending,
+              })
             } catch {
               return ''
             }

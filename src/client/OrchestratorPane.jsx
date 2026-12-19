@@ -26,12 +26,6 @@ function routesKey(planner, executor) {
   return `${planner == null ? '' : selectionToken(planner)}\u0000${executor == null ? '' : selectionToken(executor)}`
 }
 
-function warningOf(text) {
-  if (typeof text !== 'string') return null
-  const warnings = text.split(/\r?\n/).filter(line => line.startsWith('Warning:'))
-  return warnings.length > 0 ? warnings.join('\n') : null
-}
-
 export function OrchestratorPane(props) {
   const addressedChild = props.useSession(snapshot => snapshot.subagent !== null)
   const listedChild = props.useSessions(state => state.byId[props.sessionId]?.origin === 'subagent')
@@ -337,7 +331,8 @@ function PaneBody({
     try {
       const outcome = await runCommand(line)
       if (!outcome?.ok) throw new Error(outcome?.text || t('error.unknown'))
-      setLocalNotice(warningOf(outcome.text))
+      const receipt = typeof outcome.text === 'string' ? outcome.text.trim() : ''
+      setLocalNotice(receipt.length > 0 ? receipt : null)
       return true
     } catch (error) {
       const text = t('error.command', { message: messageOf(error) })
@@ -548,7 +543,7 @@ function PaneBody({
           <p className="dsh-orch-callout" data-tone="error" role="alert">{localError}</p>
         )}
         {localNotice != null && (
-          <p className="dsh-orch-callout" data-tone="warn" role="status">{localNotice}</p>
+          <p className="dsh-orch-callout dsh-orch-notice" data-tone="warn" role="status">{localNotice}</p>
         )}
 
         <div className="dsh-orch-actions">

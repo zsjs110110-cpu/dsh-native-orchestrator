@@ -328,6 +328,7 @@ var CSS = `
 .dsh-orch-callout { margin: 0; padding: 0 4px; font-size: 12px; line-height: 17px; overflow-wrap: anywhere; }
 .dsh-orch-callout[data-tone="warn"] { color: var(--dsw-alias-state-warn-primary); }
 .dsh-orch-callout[data-tone="error"] { color: var(--dsw-alias-state-error-primary); }
+.dsh-orch-notice { white-space: pre-line; }
 .dsh-orch-promptOnly { margin: 0; padding: 0 4px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 15px; overflow-wrap: anywhere; }
 
 .dsh-orch-actions { display: flex; align-items: center; gap: 6px; padding-top: 2px; }
@@ -440,11 +441,6 @@ function messageOf(error) {
 }
 function routesKey(planner, executor) {
   return `${planner == null ? "" : selectionToken(planner)}\0${executor == null ? "" : selectionToken(executor)}`;
-}
-function warningOf(text) {
-  if (typeof text !== "string") return null;
-  const warnings = text.split(/\r?\n/).filter((line) => line.startsWith("Warning:"));
-  return warnings.length > 0 ? warnings.join("\n") : null;
 }
 function OrchestratorPane(props) {
   const addressedChild = props.useSession((snapshot) => snapshot.subagent !== null);
@@ -707,7 +703,8 @@ function PaneBody({
     try {
       const outcome = await runCommand(line);
       if (!outcome?.ok) throw new Error(outcome?.text || t("error.unknown"));
-      setLocalNotice(warningOf(outcome.text));
+      const receipt = typeof outcome.text === "string" ? outcome.text.trim() : "";
+      setLocalNotice(receipt.length > 0 ? receipt : null);
       return true;
     } catch (error) {
       const text = t("error.command", { message: messageOf(error) });
@@ -839,7 +836,7 @@ function PaneBody({
         onClick: retryCatalog
       },
       refreshing ? t("picker.refreshing") : t("picker.refresh")
-    )), view.enabled && /* @__PURE__ */ h("div", { className: "dsh-orch-stateBox" }, /* @__PURE__ */ h("div", { className: "dsh-orch-stateRow" }, /* @__PURE__ */ h("span", null, t("pane.roleLine", { next: nextRole, last: lastRole }))), /* @__PURE__ */ h("div", { className: "dsh-orch-stateRow" }, /* @__PURE__ */ h("span", null, t("pane.handoffs", { count: view.handoffCount, max: view.maxHandoffsPerTurn })), /* @__PURE__ */ h("span", null, view.autoReview ? t("pane.autoReviewOn") : t("pane.autoReviewOff"))), /* @__PURE__ */ h("div", null, /* @__PURE__ */ h("span", { className: "dsh-orch-planLabel" }, t("pane.planLabel")), /* @__PURE__ */ h("span", { className: "dsh-orch-planText", "data-empty": view.planPreview == null ? "true" : "false" }, view.planPreview ?? t("pane.planNone"))), view.suspended && /* @__PURE__ */ h("p", { className: "dsh-orch-callout", "data-tone": "warn" }, t("pane.suspended")), view.halted && /* @__PURE__ */ h("p", { className: "dsh-orch-callout", "data-tone": "warn" }, t("pane.halted", { message: view.haltedMessage ?? "" }))), localError != null && /* @__PURE__ */ h("p", { className: "dsh-orch-callout", "data-tone": "error", role: "alert" }, localError), localNotice != null && /* @__PURE__ */ h("p", { className: "dsh-orch-callout", "data-tone": "warn", role: "status" }, localNotice), /* @__PURE__ */ h("div", { className: "dsh-orch-actions" }, /* @__PURE__ */ h(
+    )), view.enabled && /* @__PURE__ */ h("div", { className: "dsh-orch-stateBox" }, /* @__PURE__ */ h("div", { className: "dsh-orch-stateRow" }, /* @__PURE__ */ h("span", null, t("pane.roleLine", { next: nextRole, last: lastRole }))), /* @__PURE__ */ h("div", { className: "dsh-orch-stateRow" }, /* @__PURE__ */ h("span", null, t("pane.handoffs", { count: view.handoffCount, max: view.maxHandoffsPerTurn })), /* @__PURE__ */ h("span", null, view.autoReview ? t("pane.autoReviewOn") : t("pane.autoReviewOff"))), /* @__PURE__ */ h("div", null, /* @__PURE__ */ h("span", { className: "dsh-orch-planLabel" }, t("pane.planLabel")), /* @__PURE__ */ h("span", { className: "dsh-orch-planText", "data-empty": view.planPreview == null ? "true" : "false" }, view.planPreview ?? t("pane.planNone"))), view.suspended && /* @__PURE__ */ h("p", { className: "dsh-orch-callout", "data-tone": "warn" }, t("pane.suspended")), view.halted && /* @__PURE__ */ h("p", { className: "dsh-orch-callout", "data-tone": "warn" }, t("pane.halted", { message: view.haltedMessage ?? "" }))), localError != null && /* @__PURE__ */ h("p", { className: "dsh-orch-callout", "data-tone": "error", role: "alert" }, localError), localNotice != null && /* @__PURE__ */ h("p", { className: "dsh-orch-callout dsh-orch-notice", "data-tone": "warn", role: "status" }, localNotice), /* @__PURE__ */ h("div", { className: "dsh-orch-actions" }, /* @__PURE__ */ h(
       "button",
       {
         type: "button",

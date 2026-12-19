@@ -79,6 +79,7 @@ export const CSS = `
 .dsh-orch-callout { margin: 0; padding: 0 4px; font-size: 12px; line-height: 17px; overflow-wrap: anywhere; }
 .dsh-orch-callout[data-tone="warn"] { color: var(--dsw-alias-state-warn-primary); }
 .dsh-orch-callout[data-tone="error"] { color: var(--dsw-alias-state-error-primary); }
+.dsh-orch-notice { white-space: pre-line; }
 .dsh-orch-promptOnly { margin: 0; padding: 0 4px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 15px; overflow-wrap: anywhere; }
 
 .dsh-orch-actions { display: flex; align-items: center; gap: 6px; padding-top: 2px; }

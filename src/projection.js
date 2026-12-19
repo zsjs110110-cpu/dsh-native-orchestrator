@@ -12,7 +12,7 @@ import {
 import { normalizeHandoffArgs } from './tool-args.js'
 
 export const PROJECTION_KEY = 'orchestrator'
-export const STATE_VERSION = 1
+export const STATE_VERSION = 2
 
 const routeSchema = z.union([
   z.null(),
@@ -261,7 +261,9 @@ export function applyOrchestratorEvent(state, event) {
             skipReview: args.skipReview,
           }
         } catch {
-          return state
+          // 参数不合法的 handoff 仍可能产生 tool/result；保留 name，
+          // 以便失败结果被排除出执行失败 streak，而不是被当成普通工具错误。
+          call = { callId: data.callId, name: TOOL_HANDOFF }
         }
       } else if (data.name === TOOL_REPLAN) {
         call = { callId: data.callId, name: TOOL_REPLAN }
@@ -286,11 +288,15 @@ export function applyOrchestratorEvent(state, event) {
         }
       }
 
+      const call = state.pendingCalls.find(entry => entry.callId === callId)
       if (isFailedToolResult(data)) {
+        if (call?.name === TOOL_HANDOFF || call?.name === TOOL_REPLAN) {
+          // 控制工具被拒（例如角色不符）是协议误用，不是执行工具失败。
+          return next
+        }
         return { ...next, consecutiveErrorResults: state.consecutiveErrorResults + 1 }
       }
 
-      const call = state.pendingCalls.find(entry => entry.callId === callId)
       if (call?.name === TOOL_HANDOFF && call.plan !== undefined) {
         return {
           ...next,

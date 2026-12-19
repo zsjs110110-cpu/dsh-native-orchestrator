@@ -25,6 +25,10 @@ async function enable(h, root) {
   return result
 }
 
+function contextOf(agent) {
+  return agent._internal.contexts[0].text()
+}
+
 test('install adds prompt contributions to top-level agents only and unwinds cleanly', async () => {
   const h = createHarness()
   const preexisting = h.createAgent({ id: 'preexisting' })
@@ -263,6 +267,27 @@ test('automatic review steers one latched Planner turn after each executor hando
   assert.deepEqual(h.warnings(), [])
 })
 
+test('automatic review is marked reviewing before its steer message is committed', async () => {
+  const { h, root } = await boot()
+  await enable(h, root)
+  h.requestHeader(root)
+  const run = await h.runTool(root, TOOL_HANDOFF, { plan: '1. Implement. 2. Verify.' })
+  assert.equal(run.ok, true, run.error?.message)
+  h.requestHeader(root)
+  h.turnStopping(root)
+  assert.equal(root.steered.length, 1)
+  assert.equal(h.state(root).reviewLatch, false)
+  assert.match(contextOf(root), /role: planner/)
+  assert.match(contextOf(root), /reviewing: yes/)
+
+  h.append(root, 'user/message', root.steered[0])
+  assert.equal(h.state(root).reviewLatch, true)
+  assert.match(contextOf(root), /reviewing: yes/)
+
+  h.startTurn(root)
+  assert.equal(contextOf(root).includes('reviewing: yes'), false)
+})
+
 test('repeated Executor tool errors return to Planner once and rearm after a new handoff', async () => {
   const { h, root } = await boot()
   await enable(h, root)
@@ -313,6 +338,78 @@ test('repeated Executor tool errors return to Planner once and rearm after a new
   assert.equal(root.injected.length, 2)
   assert.equal(root.injected[1].source.kind, FRICTION_SOURCE)
   assert.deepEqual(h.state(root).pending, PLANNER)
+  assert.deepEqual(h.warnings(), [])
+})
+
+test('durable error streak survives reinstall instead of restarting from a live counter', async () => {
+  const { h, root } = await boot()
+  await enable(h, root)
+  h.requestHeader(root)
+  let run = await h.runTool(root, TOOL_HANDOFF, { plan: '1. Read. 2. Patch. 3. Test.' })
+  assert.equal(run.ok, true, run.error?.message)
+  h.requestHeader(root)
+  h.failTool(root, 'read_file')
+  assert.equal(h.state(root).consecutiveErrorResults, 1)
+  assert.equal(root.injected.length, 0)
+
+  await h.restart()
+  assert.equal(h.state(root).consecutiveErrorResults, 1)
+  assert.deepEqual(h.toolNames(root).sort(), [TOOL_HANDOFF, TOOL_REPLAN].sort())
+
+  h.failTool(root, 'bash')
+  assert.equal(h.state(root).consecutiveErrorResults, 2)
+  assert.equal(root.injected.length, 1)
+  assert.match(root.injected[0].content[0].text, /errors 2 times in a row/)
+  assert.deepEqual(h.state(root).pending, PLANNER)
+  assert.deepEqual(h.warnings(), [])
+})
+
+test('Executor control-tool misuse is not counted as an execution failure', async () => {
+  const { h, root } = await boot()
+  await enable(h, root)
+  h.requestHeader(root)
+  let run = await h.runTool(root, TOOL_HANDOFF, { plan: '1. Read. 2. Patch. 3. Test.' })
+  assert.equal(run.ok, true, run.error?.message)
+  h.requestHeader(root)
+
+  for (let index = 0; index < 2; index += 1) {
+    run = await h.runTool(root, TOOL_HANDOFF, { plan: 'Executor must not hand off.' })
+    assert.equal(run.ok, false)
+    assert.match(run.error.message, /only be called by Planner/)
+  }
+  assert.equal(h.state(root).consecutiveErrorResults, 0)
+  assert.equal(root.injected.length, 0)
+  assert.equal(h.state(root).pending, null)
+
+  h.failTool(root, 'read_file')
+  assert.equal(h.state(root).consecutiveErrorResults, 1)
+  assert.equal(root.injected.length, 0)
+  h.failTool(root, 'bash')
+  assert.equal(root.injected.length, 1)
+  assert.match(root.injected[0].content[0].text, /errors 2 times in a row/)
+  assert.deepEqual(h.warnings(), [])
+})
+
+test('Planner read-only is a prompt agreement: ordinary write tools are not blocked', async () => {
+  const { h, root } = await boot()
+  await enable(h, root)
+  h.requestHeader(root)
+  let writes = 0
+  const dispose = root.ctx.tools.register({
+    name: 'write_file',
+    description: 'test-only workspace write',
+    parameters: { type: 'object', properties: {}, additionalProperties: true },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] },
+    async execute() {
+      writes += 1
+      return 'written'
+    },
+  })
+  const run = await h.runTool(root, 'write_file', { path: 'x.txt' })
+  assert.equal(run.ok, true)
+  assert.equal(writes, 1)
+  assert.match(root._internal.sections[0].text(), /not a technical sandbox/)
+  dispose()
   assert.deepEqual(h.warnings(), [])
 })
 

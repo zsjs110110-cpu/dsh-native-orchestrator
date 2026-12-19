@@ -116,7 +116,7 @@ test('initial state is off, empty and safe to expose', () => {
   })
   assert.deepEqual(projection.wire.viewSchema.parse(viewOf(state)), viewOf(state))
   assert.deepEqual(projection.stateSchema.parse(state), state)
-  assert.equal(STATE_VERSION, 1)
+  assert.equal(STATE_VERSION, 2)
   assert.deepEqual(projection.init({}, 3), initialOrchestratorState())
 })
 
@@ -272,7 +272,7 @@ test('successful handoff stores the active plan and moves the next role to Execu
   assert.equal(view.handoffCount, 1)
 })
 
-test('failed orchestrator tool results do not publish a plan and tool args are validated eagerly', () => {
+test('failed orchestrator tool results do not publish a plan or count as execution failures', () => {
   let state = withPlannerHeader(enabled())
   state = applyAll(state, [
     toolCall('h1', TOOL_HANDOFF, { plan: '' }),
@@ -280,7 +280,21 @@ test('failed orchestrator tool results do not publish a plan and tool args are v
   ])
   assert.equal(state.activePlan, null)
   assert.equal(state.handoffCount, 0)
-  assert.equal(state.consecutiveErrorResults, 1)
+  assert.equal(state.consecutiveErrorResults, 0)
+  assert.equal(state.pendingCalls.length, 0)
+
+  const invalidReplan = applyAll(state, [
+    toolCall('r0', TOOL_REPLAN, { reason: '', summary: '' }),
+    toolResult('r0', true),
+  ])
+  assert.equal(invalidReplan.consecutiveErrorResults, 0)
+  assert.equal(invalidReplan.pendingCalls.length, 0)
+
+  const normalFailure = applyAll(state, [
+    toolCall('e1', 'read_file', {}),
+    toolResult('e1', true),
+  ])
+  assert.equal(normalFailure.consecutiveErrorResults, 1)
 
   const validCall = applyAll(state, [toolCall('h2', TOOL_HANDOFF, { plan: 'do it' })])
   assert.equal(validCall.pendingCalls.length, 1)
@@ -447,16 +461,71 @@ test('request/header handles adapter-default effort and clears pending only when
   assert.equal(nextRoleOf(explicit), 'planner')
 })
 
-test('invalid and unrelated tool calls return the same state', () => {
+test('unrelated tool calls and non-orchestrator events return the same state', () => {
   const state = withPlannerHeader(enabled())
   assert.equal(applyOrchestratorEvent(state, {
     type: 'tool/call',
     data: { callId: 'x', name: 'read_file', arguments: '{}' },
   }), state)
-  assert.equal(applyOrchestratorEvent(state, {
-    type: 'tool/call',
-    data: { callId: 'x', name: TOOL_HANDOFF, arguments: '{"plan":""}' },
-  }), state)
   assert.equal(applyOrchestratorEvent(state, { type: 'compaction/summary', data: {} }), state)
   assert.equal(applyOrchestratorEvent(state, { type: 'user/message', data: { source: { kind: 'user' } } }), state)
+})
+
+test('an invalid handoff call is tracked until its failed result without publishing a plan', () => {
+  const state = withPlannerHeader(enabled())
+  const pending = applyOrchestratorEvent(state, {
+    type: 'tool/call',
+    data: { callId: 'x', name: TOOL_HANDOFF, arguments: '{"plan":""}' },
+  })
+  assert.notEqual(pending, state)
+  assert.deepEqual(pending.pendingCalls, [{ callId: 'x', name: TOOL_HANDOFF }])
+  const done = applyOrchestratorEvent(pending, toolResult('x', true))
+  assert.equal(done.pendingCalls.length, 0)
+  assert.equal(done.activePlan, null)
+  assert.equal(done.handoffCount, 0)
+  assert.equal(done.consecutiveErrorResults, 0)
+})
+
+test('incremental folding, full replay, fork-prefix replay and noisy replay agree', () => {
+  const prefix = [
+    commandRun('c1', 'on planner=openai/gpt-5@high executor=anthropic/claude-sonnet@medium'),
+    { type: 'model/selection', data: PLANNER },
+    commandDone('c1'),
+    header(PLANNER, { effortInConfig: PLANNER.reasoningEffort }),
+    toolCall('h1', TOOL_HANDOFF, { plan: '1. Implement. 2. Verify.', replan_triggers: ['API differs'] }),
+    { type: 'model/selection', data: EXECUTOR },
+    toolResult('h1'),
+    header(EXECUTOR, { effortInConfig: EXECUTOR.reasoningEffort }),
+  ]
+  const suffix = [
+    toolCall('e1', 'bash', {}),
+    toolResult('e1', true),
+    { type: 'user/message', data: { source: { kind: REVIEW_SOURCE } } },
+    { type: 'model/selection', data: PLANNER },
+    header(PLANNER, { effortInConfig: PLANNER.reasoningEffort }),
+    toolCall('h2', TOOL_HANDOFF, { plan: '1. Revise. 2. Verify again.' }),
+    { type: 'model/selection', data: EXECUTOR },
+    toolResult('h2'),
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    { type: 'turn/start', data: { turn: 2 } },
+  ]
+  const events = [...prefix, ...suffix]
+
+  let incremental = initialOrchestratorState()
+  for (const event of events) incremental = applyOrchestratorEvent(incremental, event)
+  const oneShot = applyAll(initialOrchestratorState(), events)
+  assert.deepEqual(incremental, oneShot)
+  assert.deepEqual(viewOf(incremental), viewOf(oneShot))
+
+  const forked = applyAll(projection.init({ id: 'fork' }, prefix.length), events)
+  assert.deepEqual(forked, oneShot)
+  assert.deepEqual(viewOf(forked), viewOf(oneShot))
+
+  const replayedPrefix = applyAll(initialOrchestratorState(), prefix)
+  const noisy = applyAll(replayedPrefix, [
+    { type: 'compaction/summary', data: { summary: 'compressed history' } },
+    ...suffix,
+    { type: 'notice', data: {} },
+  ])
+  assert.deepEqual(noisy, oneShot)
 })

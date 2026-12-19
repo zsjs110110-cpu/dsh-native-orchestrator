@@ -37,9 +37,9 @@ export function formatRoute(route) {
 
 /**
  * Parse one `<provider>/<model>[@<effort>]` token.
- * Provider ids cannot contain `/`; model ids may. The effort separator is the
- * last `@` in the model part so provider-owned ids with `@` remain usable
- * when no effort is given.
+ * Provider ids cannot contain `/`; model ids may. The last `@` is always the
+ * effort separator, so a model id that itself contains `@` cannot be expressed
+ * with this syntax (documented in README).
  */
 export function parseRouteToken(token) {
   if (typeof token !== 'string' || token.length === 0 || /\s/.test(token)) {

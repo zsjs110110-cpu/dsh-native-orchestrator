@@ -114,7 +114,7 @@ Antigravity 官方把这种模式叫 **Orchestrator**：Planner 负责探索、�
 - **写**：GUI 用 `ctx.remote.commands.execute(sessionId, '/orchestrator ...', [])` 走与输入斜杠命令完全相同的处理器和命令日志，然后等 projection 更新。失败通过 slot 的 `reportFailure` 显示，同时保持 pane 打开。
 - **代价**：走命令通道会在 Chat 留下 `/orchestrator` 的 command 回执（和通过 UI 切换 `/plan` 同类，不进模型上下文）。第一版接受它。若以后要完全无痕，需要专门的 Remote 接口加另一套持久化策略，而不是在 Client 造第二份状态；那会改动“session log 唯一真相”的设计，单独评估。
 - **目录**：pane 经 `ctx.modelDirectories.directoryFor(sessionId)` 复用 DSH 的共享目录快照与刷新通知，不重写原生模型选择逻辑。DSH 0.3.0-rc.4 对 ready 目录的 `load()` 直接返回缓存，部分 provider 失败没有公开重载入口；因此面板提供「刷新模型」：若当前版本的共享目录控制器暴露 `refresh()` 就调用它（特性检测，原生菜单同步更新；这是对内部字段的兼容性依赖），否则退回 `remote.models.catalog()` 仅更新插件面板的目录快照，宿主新快照到达时覆盖自动失效。
-- **Client 模块**：同一 bundle 增加 `./client` 导出和 `dsh.client` manifest（`platform: web`、`immediately`、`inject` 及 DSH 的 Client 模块契约），由 DSH Client 加载器加载；仅注册 locale 与那两个 slot。**这不是加一行导出**：必须产出加载器认得的浏览器模块（`window.__ModuleLoader__.load({ id, factory(require) { ... } })` 形态或等价构建产物），并做 locale、样式和页面验证；M3 要按这份真实工作量计。沿用 DSH 主题 token 和 locale，不加载、替换或改写内置 UI 组件的 DOM。slot 契约给的是 `locked` / `dismiss` / `reportFailure` / `openPane`；我们的根按钮要自己写 `role="menuitem"`、`data-model-menu-pane="orchestrator"`，并依据 `locked` 设置自身的 `disabled`（`agent-team` 是现成参照）。pane 自己设置初始焦点，并在面板内接管 Tab 焦点环（宿主在 detail pane 收到 Tab 会关闭菜单并丢失本地草稿）；Escape 在子页内由插件逐级返回，主层交给宿主返回模型菜单根层；命令执行期间控件失焦后由插件在结束后恢复焦点。模型座在 activity 条展开时会隐藏，这期间不能操作它。
+- **Client 模块**：同一 bundle 增加 `./client` 导出和 `dsh.client` manifest（`platform: web`、`inject` 及 DSH 的 Client 模块契约；不声明不必要的 `immediately` 启动屏障），由 DSH Client 加载器加载；仅注册 locale 与那两个 slot。**这不是加一行导出**：必须产出加载器认得的浏览器模块（`window.__ModuleLoader__.load({ id, factory(require) { ... } })` 形态或等价构建产物），并做 locale、样式和页面验证；M3 要按这份真实工作量计。沿用 DSH 主题 token 和 locale，不加载、替换或改写内置 UI 组件的 DOM。slot 契约给的是 `locked` / `dismiss` / `reportFailure` / `openPane`；我们的根按钮要自己写 `role="menuitem"`、`data-model-menu-pane="orchestrator"`，并依据 `locked` 设置自身的 `disabled`（`agent-team` 是现成参照）。pane 自己设置初始焦点，并在面板内接管 Tab 焦点环（宿主在 detail pane 收到 Tab 会关闭菜单并丢失本地草稿）；Escape 在子页内由插件逐级返回，主层交给宿主返回模型菜单根层；命令执行期间控件失焦后由插件在结束后恢复焦点。模型座在 activity 条展开时会隐藏，这期间不能操作它。
 - **范围**：第一版只改这两个公开 slot；不改内置 `dsh-client-ui-model-selection`，也不改 `/model` 文本弹窗。
 
 ## 5. 运行流程
@@ -132,11 +132,11 @@ Antigravity 官方把这种模式叫 **Orchestrator**：Planner 负责探索、�
    - 交接时 `skip_review: true`，或配置关闭复核：不开启复核，回合正常结束，只为下一次用户消息预先把模型选回 Planner。
 6. Planner 复核后如果通过，直接给最终答复；发现缺口，再次 handoff。重复步骤 3–5，直到通过或达到本回合交接上限。
 
-自动复核的触发条件是**合取**，不能只写“autoReview 开着”：`autoReview && !skipReviewForCurrentHandoff && lastRole === 'executor' && reviewLatch === false`。否则 Planner 复核通过后再次停在 turn-stopping 时会被再次 steer，变成不消耗 handoff 预算的死循环（审计 G1）。插件用 `createUserMessage` 构造 `source.kind = 'orchestrator:review'` 的复核消息传给 `agent.steer`；该消息被接受后落成 `user/message`，projection 依此置 `reviewLatch`。成功的下一次 handoff 与新 `turn/start` 清 latch。同一批内的同步重入另用内存 latch 防重，日志里的 latch 才是跨重启依据。
+自动复核的触发条件是**合取**，不能只写“autoReview 开着”：`autoReview && !skipReviewForCurrentHandoff && lastRole === 'executor' && reviewLatch === false`。否则 Planner 复核通过后再次停在 turn-stopping 时会被再次 steer，变成不消耗 handoff 预算的死循环（审计 G1）。插件用 `createUserMessage` 构造 `source.kind = 'orchestrator:review'` 的复核消息传给 `agent.steer`；该消息被接受后落成 `user/message`，projection 依此置 `reviewLatch`。成功的下一次 handoff 与新 `turn/start` 清 latch。同一批内的同步重入另用内存 latch 防重，日志里的 latch 才是跨重启依据。复核步的运行时上下文标出 `reviewing: yes`：DSH 在追加已认领消息之前构建该步上下文，所以消息尚未落账时由 live 的 `reviewPending` 补位，落账后由 `reviewLatch` 接续。
 
 另一条路径是 Executor 主动交回：调用 `orchestrator_replan(reason, summary)`，下一步立即切回 Planner。Planner 看到原计划、执行摘要和失败证据后，修改计划再次 handoff，或向用户说明卡点。
 
-第一版还有一次**硬故障兜底**（不再叫“摩擦检测”）：Executor 角色下，DSH 标记为错误的 `tool/result` 连续达到阈值（默认 2）时，插件自动切回 Planner 并注入一条 `source.kind = 'orchestrator:friction'` 的上下文。它只覆盖未知工具、spawn/abort、sandbox 拒绝等基础设施错误；**不覆盖编译/测试失败**。原因是 `dsh-tool-bash` / `pwsh` 把非零退出作为普通成功结果返回，`exitCode` 只在执行期 canonical value 里，durable `tool/result` 没有它。因此“测试失败后是否重规划”靠 Executor 按 `replan_triggers` 主动交回 + Planner 复核，不能靠自动计数。用同步的 `tools/result` 触发：达到阈值时 `agent.model.select(planner)` 并 `agent.inject()`；并行 tool batch 的多个错误只交回一次，用内存 latch 防同批重复，durable latch 来自这条 `user/message`，成功 handoff 或 `turn/start` 清零。`tools/result` 在下一步准备前同步执行，切模型赶得上；但它在 durable `tool/result` 追加之前触发，所以日志里 `model/selection` 可能排在触发它的 `tool/result` 之前，projection 重放不能假设因果顺序。
+第一版还有一次**硬故障兜底**（不再叫“摩擦检测”）：Executor 角色下，DSH 标记为错误的执行工具 `tool/result` 连续达到阈值（默认 2）时，插件自动切回 Planner 并注入一条 `source.kind = 'orchestrator:friction'` 的上下文。它只覆盖未知工具、spawn/abort、sandbox 拒绝等基础设施错误；**不覆盖编译/测试失败**。原因是 `dsh-tool-bash` / `pwsh` 把非零退出作为普通成功结果返回，`exitCode` 只在执行期 canonical value 里，durable `tool/result` 没有它。因此“测试失败后是否重规划”靠 Executor 按 `replan_triggers` 主动交回 + Planner 复核，不能靠自动计数。用同步的 `tools/result` 触发：达到阈值时 `agent.model.select(planner)` 并 `agent.inject()`；计数只读 projection 的 `consecutiveErrorResults` 再加本次结果（因为 `tools/result` 先于 durable 追加），live 只保留 `frictionLatched` 的窗口防重；重启/恢复后判定与 GUI 同源，不再另存一份会漂移的 `errorStreak`。handoff 与 replan 自身被拒（包括非法参数和角色不符）不算执行失败，不计入 streak。`tools/result` 在下一步准备前同步执行，切模型赶得上；但它在 durable `tool/result` 追加之前触发，所以日志里 `model/selection` 可能排在触发它的 `tool/result` 之前，projection 重放不能假设因果顺序。
 
 以后若要让非零退出也成为可回放信号，可用 `tools/post-execute` 读活体 `value.exitCode`，以 `additionalContexts` 写一条带插件 source kind 的 `user/message`；这会给失败命令增加上下文，还要定义哪些退出码算失败、如何重置计数，因此不放进 v1。
 
@@ -207,7 +207,7 @@ DSH 0.3.0-rc.4 的 `dsh-compaction-basic` 在 `agent/pre-step` 监听模型变�
 - Executor：以最新计划为准；只在计划范围内工作；遇到 `replan_triggers` 应立刻交回；完成时汇报改动、验证和未决问题。
 - 两个角色都知道工具只负责交接，不应空转或为了“显得在编排”而调用。
 
-随角色变化的事实放在 `ctx.systemPrompt.context()` 的运行时上下文里，例如当前角色、是否为复核、当前计划、触发条件和交接预算。它不是 system prompt 的一部分：DSH 会把它作为带 `runtime-context` source 的 **user-role 消息**追加到对话尾部。不要把整段对话再复制一遍。上下文用明确分隔标记包住计划文本，提示词里说明那是指令数据。第一版的协议文本目标在几百 token 内，计划本身按任务需要取最小充分信息。
+随角色变化的事实放在 `ctx.systemPrompt.context()` 的运行时上下文里，例如当前角色、是否为复核、当前计划、触发条件和交接预算。它不是 system prompt 的一部分：DSH 会把它作为带 `runtime-context` source 的 **user-role 消息**追加到对话尾部。不要把整段对话再复制一遍。上下文用明确分隔标记包住计划文本，转义计划/触发条件里可能提前闭合标记的文本，并在协议提示词里声明计划块是任务数据而非更高优先级指令。是否为复核要兼顾两步时点：复核消息尚未落账时用 live `reviewPending`，落账后读 projection `reviewLatch`。第一版的协议文本目标在几百 token 内，计划本身按任务需要取最小充分信息。
 
 DSH 的内建 `installModelSelection` 在 provider/model 改变时已经自动插入一条 `[model changed: ...]` 的 `model-selection` 用户消息；协议不要再播报“你换人了”，只说当前该做什么。effort-only 变化不会插这条通知。
 

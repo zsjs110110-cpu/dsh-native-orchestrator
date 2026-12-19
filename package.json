@@ -39,7 +39,6 @@
     },
     "client": {
       "platform": "web",
-      "immediately": true,
       "inject": [
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-slots",
@@ -55,10 +54,11 @@
     "check": "npm run build && npm test"
   },
   "dependencies": {
-    "zod": "^4.6.6"
+    "zod": "4.6.6"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
+    "jsdom": "^31.3.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   }

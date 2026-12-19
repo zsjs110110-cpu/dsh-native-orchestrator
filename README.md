@@ -2,7 +2,7 @@
 
 DeepSeek Harness（DSH）的双模型 Planner / Executor 编排插件。它在**同一个会话、同一份对话**里按角色切换模型，而不是把任务交给子代理；不依赖 Antigravity，也不止于搬运其他插件的提示词。
 
-> 状态：v0.1.0 已实现并通过 56 项单元 / 集成测试与客户端构建。**尚未安装到本机 DSH profile，也没有进行真实模型调用或页面内视觉验证**；安装与真实会话验证需要你另行确认。
+> 状态：v0.1.0 已实现并通过 72 项单元 / 集成 / DOM 交互测试与客户端构建。**尚未安装到本机 DSH profile，也没有进行真实模型调用或页面内视觉验证**；安装与真实会话验证需要你另行确认。
 
 ## 它能做什么
 
@@ -35,7 +35,7 @@ DeepSeek Harness（DSH）的双模型 Planner / Executor 编排插件。它在**
 
 面板直接调用 DSH 的 `/orchestrator` 命令，所以命令行的所有规则同样适用于界面。两种入口共用同一个模型目录服务。
 
-键盘：`Tab` / `Shift+Tab` 在面板内循环移动焦点；方向键与 `Home`/`End` 在控件间导航（搜索框内仍用 `Home`/`End` 编辑文本）；`Escape` 在模型与 effort 子页中逐级返回，在编排面板主层由宿主模型菜单接管、返回模型菜单根层。模型目录部分供应商失败时，面板会提供刷新模型与重试入口：若当前 DSH 暴露共享目录刷新入口，刷新会同时更新原生模型菜单；否则只更新当前插件面板的目录快照。
+键盘：`Tab` / `Shift+Tab` 在面板内循环移动焦点；方向键与 `Home`/`End` 在控件间导航（搜索框内仍用 `Home`/`End` 编辑文本）；`Escape` 在模型与 effort 子页中逐级返回，在编排面板主层由宿主模型菜单接管、返回模型菜单根层。命令回执会原样显示在面板内，包括宿主返回的 `Note:` 与 `Warning:` 行。模型目录部分供应商失败时，面板会提供刷新模型与重试入口：优先调用 DSH 共享目录控制器的 `refresh()`（0.3.0-rc.4 中这是 `modelDirectories` 的私有字段，已做能力检测），这样原生模型菜单也会更新；该入口不存在时退回直接请求目录，只更新当前插件面板的目录快照。
 
 ### 命令
 
@@ -60,13 +60,13 @@ DeepSeek Harness（DSH）的双模型 Planner / Executor 编排插件。它在**
 ## 行为细节
 
 - **交接预算**：每个 turn 最多 6 次成功 handoff（`maxHandoffsPerTurn`）。达到上限时 handoff 工具拒绝继续，要求 Planner 向用户说明卡点；新的 `turn/start` 重置预算。
-- **自动复核**：`autoReview`（默认开）且当前 handoff 未标记 `skip_review`，且手边没有已投递但尚未落账的复核消息时，Executor 停止后切回 Planner，并通过 `agent.steer` 让同一个 turn 继续。复核消息落为 `user/message` 后锁存；下一次成功 handoff 或新 turn 再解锁，避免重复复核死亡循环。
-- **摩擦回退**：默认连续 2 个失败工具结果（`frictionThreshold`）会把下一步切回 Planner，并注入一条带错误统计的用户消息。在消息真正被会话接受前，用内存标记防止并行工具批次重复注入；接受后由 projection 的 `frictionLatch` 持久防重，下一次成功 handoff 清除。
+- **自动复核**：`autoReview`（默认开）且当前 handoff 未标记 `skip_review`，且手边没有已投递但尚未落账的复核消息时，Executor 停止后切回 Planner，并通过 `agent.steer` 让同一个 turn 继续。复核消息落为 `user/message` 后锁存；下一次成功 handoff 或新 turn 再解锁，避免重复复核死亡循环。复核步的运行时上下文会标出 `reviewing: yes`：消息尚未落账时由 live 的 `reviewPending` 补位，落账后由 projection 的 `reviewLatch` 接续。
+- **摩擦回退**：默认连续 2 个失败的执行工具结果（`frictionThreshold`）会把下一步切回 Planner，并注入一条带错误统计的用户消息。错误计数唯一来自 projection 的 `consecutiveErrorResults`，因此重启、暂停后与显示一致；插件不维护第二份计数。控制工具（handoff / replan）自身的误用拒绝不计入执行失败。在消息真正被会话接受前，用内存标记防止并行工具批次重复注入；接受后由 projection 的 `frictionLatch` 持久防重，下一次成功 handoff 清除。
 - **压缩失败**：若 `turn/end` 的错误码为 `MODEL_SWITCH_COMPACTION_FAILED`，projection 置 `halted` 并保留计划/交接计数；live 监听器尝试选回 `lastUsed` 模型。`/orchestrator on`（复用已保存路由）会清除暂停状态。
 - **手动切换**：任一时刻用户通过原生模型选择器切到不属于已保存 Planner/Executor 的模型时，会话进入 `suspended`。选回任一路由后恢复；`/on` 会明确重新选择 Planner。
 - **校验**：`/orchestrator on` 会调用 `ctx.llm.resolveModelInfo` 检查两个路由的 `contextWindow`；指定了 effort 时还检查该模型声明了该 effort。缺失或无效时拒绝启用。Executor 的 contextWindow 小于 Planner 时给出警告但不阻止启用。
 - **同模型双 effort**：允许在同一个 provider/model 上选择两个不同 effort；插件会提示 DSH 将其视为同一模型，不会触发跨模型压缩门。
-- **状态存储**：所有编排状态由 `orchestrator` session projection 从既有会话事件（`command/*`、`model/selection`、`request/header`、`tool/call`、`tool/result`、`user/message`、`turn/*`）折叠得到；不新增 session 事件类型。服务重启后可从日志重建。
+- **状态存储**：可重放的编排状态由 `orchestrator` session projection 从既有会话事件（`command/*`、`model/selection`、`request/header`、`tool/call`、`tool/result`、`user/message`、`turn/*`）折叠得到；不新增 session 事件类型，服务重启后可从日志重建。只有两个“已排队/已注入但尚未落账”的窗口标记留在进程内：`reviewPending`（自动复核 steer 已排队）和 `frictionLatched`（摩擦注入的防重）；消息落账后分别由 projection 的 `reviewLatch` / `frictionLatch` 接续。重启丢失未落账动作本身，不会改动 projection 状态。
 - **清理**：插件卸载或 agent 销毁时注销提示词贡献、事件监听器和两个控制工具；不修改用户模型选择。
 
 ## 配置
@@ -90,20 +90,21 @@ frictionThreshold: 2
 - 编排发生在**同一个顶层会话**；子代理不会安装这些贡献，也不能使用 `/orchestrator` 开启编排。子代理的模型路由仍由 DSH 自己的 subagent 机制决定。
 - **会带来额外模型调用和费用**。自动复核会在 Executor 结束后增加 Planner 的步骤；handoff/replan 以及其他正常步骤都由所选模型照常计费。切换模型可能让 DSH 用旧模型做压缩摘要（可能多次调用），并受 `compactionRetries` 影响。一次 turn 内最多 6 次成功交接，约等于最多 12 次换人；这不是 token 或金额上限。
 - Executor 的上下文窗口更小可能在切换时触发摘要或失败；失败时编排会暂停，而不是自动强行继续。
+- 目录刷新对 DSH 0.3.0-rc.4 的 `modelDirectories.catalog.refresh()` 是私有字段耦合：当前版本可用，未来 DSH 若改动会退回只刷新插件面板的路径，原生模型菜单不会同步。
 - 第一版**没有**接入 DSH 的 plan mode，也没有做聊天内时间线、独立设置页或图形化状态面板；GUI 只有模型菜单中的入口与配置 pane。
 - 本插件不发起任何自己的模型 API 请求，但有复核/交接时会正常触发 DSH 的模型步骤；所选模型由 DSH 现有适配器提供，数据去向与费用遵循你的 DSH 配置。
-- 尚未在真实 DSH 页面或真实模型上验证；自动复核、摩擦回退与压缩失败恢复目前由模拟 Host 的事件顺序测试覆盖。请在启用前先在低风险会话中人工走一遍流程。
+- 尚未在真实 DSH 页面或真实模型上验证；自动复核、摩擦回退与压缩失败恢复由模拟 Host 的事件顺序测试覆盖，pane 的草稿初始化、外部路由同步、刷新竞态、焦点与键盘行为由 jsdom 交互测试覆盖。jsdom 和无浏览器渲染都不替代真实 DSH 运行时验证。请在启用前先在低风险会话中人工走一遍流程。
 
 ## 开发与验证
 
 ```bash
 npm install
 npm run build     # esbuild 打包 src/client -> client.js
-npm test          # node:test；56 项
+npm test          # node:test；72 项
 npm run check     # build + test
 ```
 
-测试包括 bundle manifest / locale / icon、打包后的 Client 模块注册与无 effect 的 React 渲染冒烟、路由与参数校验、projection 纯折叠、协议文本、客户端工具函数，以及 `test/fake-dsh.js` 模拟 DSH Host 事件顺序后对插件装配、工具可见性、角色守卫、复核 latch、摩擦回退、turn 重置、压缩失败回滚和卸载清理的集成检查。模拟 Host 与无浏览器渲染不替代真实 DSH 运行时验证。
+测试包括 bundle manifest / locale / icon、打包后的 Client 模块注册、路由与参数校验、projection 折叠与重放、协议文本、客户端工具函数，以及 `test/fake-dsh.js` 模拟 DSH Host 事件顺序后对插件装配、工具可见性、角色守卫、复核 latch、摩擦回退、turn 重置、压缩失败回滚和卸载清理的集成检查。`test/pane-dom.test.js` 使用 jsdom 挂载真实打包后的 Client，覆盖草稿初始化/跟随、提交流程、暂停状态、目录刷新竞态、初始错误恢复、Tab/Escape 与迟到焦点。模拟 Host 与 jsdom 不替代真实 DSH 运行时验证。
 
 主要文件：
 
