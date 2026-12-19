@@ -1,0 +1,453 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { createHarness } from './fake-dsh.js'
+import {
+  FRICTION_SOURCE,
+  REVIEW_SOURCE,
+  TOOL_HANDOFF,
+  TOOL_REPLAN,
+} from '../src/routes.js'
+
+const PLANNER = { provider: 'openai', model: 'gpt-5', reasoningEffort: 'high' }
+const EXECUTOR = { provider: 'anthropic', model: 'claude-sonnet', reasoningEffort: 'medium' }
+const ON = '/orchestrator on planner=openai/gpt-5@high executor=anthropic/claude-sonnet@medium'
+
+async function boot(config) {
+  const h = createHarness()
+  await h.install(config)
+  const root = h.createAgent({ id: 'root' })
+  return { h, root }
+}
+
+async function enable(h, root) {
+  const { result } = await h.sendCommand(root, ON)
+  assert.equal(result.kind, 'success', result.text)
+  return result
+}
+
+test('install adds prompt contributions to top-level agents only and unwinds cleanly', async () => {
+  const h = createHarness()
+  const preexisting = h.createAgent({ id: 'preexisting' })
+  await h.install()
+  const root = h.createAgent({ id: 'root' })
+  const child = h.createAgent({ id: 'child', origin: 'subagent' })
+
+  for (const agent of [preexisting, root]) {
+    assert.equal(agent._internal.sections.length, 1)
+    assert.equal(agent._internal.sections[0].name, 'orchestrator:protocol')
+    assert.equal(agent._internal.sections[0].order, 610)
+    assert.equal(agent._internal.contexts.length, 1)
+    assert.equal(agent._internal.contexts[0].name, 'orchestrator:state')
+    assert.equal(agent._internal.contexts[0].order, 221)
+    assert.deepEqual(h.toolNames(agent), [])
+  }
+  assert.equal(child._internal.sections.length, 0)
+  assert.equal(child._internal.contexts.length, 0)
+  assert.deepEqual(h.toolNames(child), [])
+  assert.equal(h.commands.has('orchestrator'), true)
+
+  // 关闭状态下不注入协议文本，启用后才注入。
+  assert.equal(root._internal.sections[0].text(), '')
+  await enable(h, root)
+  assert.match(root._internal.sections[0].text(), /Planner/)
+  assert.match(root._internal.contexts[0].text(), /role: planner/)
+  assert.deepEqual(h.toolNames(root).sort(), [TOOL_HANDOFF, TOOL_REPLAN].sort())
+
+  const refused = await h.sendCommand(child, ON)
+  assert.equal(refused.result.kind, 'error')
+  assert.match(refused.result.text, /top-level/)
+  assert.deepEqual(h.toolNames(child), [])
+
+  h.unload()
+  assert.equal(h.commands.has('orchestrator'), false)
+  assert.equal(root._internal.sections.length, 0)
+  assert.equal(root._internal.contexts.length, 0)
+  assert.deepEqual(h.toolNames(root), [])
+  assert.equal(preexisting._internal.sections.length, 0)
+  const late = h.createAgent({ id: 'late' })
+  assert.equal(late._internal.sections.length, 0)
+  assert.deepEqual(h.warnings(), [])
+})
+
+test('enable validates routes, selects Planner, and tool visibility follows the active state', async () => {
+  const { h, root } = await boot()
+
+  let { result } = await h.sendCommand(root, '/orchestrator status')
+  assert.equal(result.kind, 'success')
+  assert.match(result.text, /Orchestrator: off/)
+
+  result = (await h.sendCommand(root, '/orchestrator on')).result
+  assert.equal(result.kind, 'error')
+  assert.match(result.text, /No routes have been saved/)
+  assert.equal(h.state(root).enabled, false)
+
+  result = (await h.sendCommand(
+    root,
+    '/orchestrator on planner=openai/gpt-5@high executor=openai/gpt-5@high',
+  )).result
+  assert.equal(result.kind, 'error')
+  assert.match(result.text, /must differ/)
+
+  result = (await h.sendCommand(
+    root,
+    '/orchestrator on planner=openai/gpt-5@high executor=anthropic/claude-sonnet@huge',
+  )).result
+  assert.equal(result.kind, 'error')
+  assert.match(result.text, /unknown reasoning effort/i)
+  assert.equal(h.state(root).enabled, false)
+
+  result = (await h.sendCommand(
+    root,
+    '/orchestrator on planner=nowindow/model executor=anthropic/claude-sonnet@medium',
+  )).result
+  assert.equal(result.kind, 'error')
+  assert.match(result.text, /contextWindow/)
+
+  result = (await h.sendCommand(root, ON)).result
+  assert.equal(result.kind, 'success', result.text)
+  let state = h.state(root)
+  assert.equal(state.enabled, true)
+  assert.deepEqual(state.planner, PLANNER)
+  assert.deepEqual(state.executor, EXECUTOR)
+  assert.deepEqual(state.pending, PLANNER)
+  assert.deepEqual(h.toolNames(root).sort(), [TOOL_HANDOFF, TOOL_REPLAN].sort())
+
+  // 用户手选一个完全不同的模型：暂停而不清空 routes。
+  root.model.select({ provider: 'other', model: 'model-x', reasoningEffort: 'low' })
+  state = h.state(root)
+  assert.equal(state.enabled, true)
+  assert.equal(state.halted, false)
+  assert.equal(state.pending.model, 'model-x')
+  assert.deepEqual(h.toolNames(root), [])
+  const paused = (await h.sendCommand(root, '/orchestrator status')).result
+  assert.equal(paused.kind, 'success')
+  assert.match(paused.text, /paused/i)
+
+  // 手选回 Planner：恢复活动状态，无需重新执行 /on。
+  root.model.select(PLANNER)
+  assert.equal(h.state(root).pending.model, 'gpt-5')
+  assert.deepEqual(h.toolNames(root).sort(), [TOOL_HANDOFF, TOOL_REPLAN].sort())
+
+  result = (await h.sendCommand(root, '/orchestrator off')).result
+  assert.equal(result.kind, 'success')
+  state = h.state(root)
+  assert.equal(state.enabled, false)
+  assert.equal(state.lastUsed, null)
+  assert.deepEqual(state.planner, PLANNER)
+  assert.deepEqual(state.executor, EXECUTOR)
+  assert.deepEqual(h.toolNames(root), [])
+
+  result = (await h.sendCommand(root, '/orchestrator on')).result
+  assert.equal(result.kind, 'success', result.text)
+  state = h.state(root)
+  assert.equal(state.enabled, true)
+  assert.deepEqual(state.planner, PLANNER)
+  assert.deepEqual(state.executor, EXECUTOR)
+  assert.deepEqual(state.pending, PLANNER)
+  assert.deepEqual(h.toolNames(root).sort(), [TOOL_HANDOFF, TOOL_REPLAN].sort())
+  assert.deepEqual(h.warnings(), [])
+})
+
+test('handoff and replan are guarded by role and handoff result records the plan', async () => {
+  const { h, root } = await boot()
+  await enable(h, root)
+
+  h.requestHeader(root)
+  let run = await h.runTool(root, TOOL_REPLAN, { reason: 'bad assumption', summary: 'nothing done' })
+  assert.equal(run.ok, false)
+  assert.match(run.error.message, /can only be called by Executor/)
+  assert.equal(h.state(root).activePlan, null)
+
+  run = await h.runTool(root, TOOL_HANDOFF, {
+    plan: '1. Change the parser. 2. Run the parser tests.',
+    replan_triggers: ['A parser test fails twice'],
+    skip_review: false,
+  })
+  assert.equal(run.ok, true, run.error?.message)
+  let state = h.state(root)
+  assert.equal(state.handoffCount, 1)
+  assert.equal(state.activePlan.plan, '1. Change the parser. 2. Run the parser tests.')
+  assert.deepEqual(state.activePlan.replanTriggers, ['A parser test fails twice'])
+  assert.equal(state.activePlan.skipReview, false)
+  assert.deepEqual(state.pending, EXECUTOR)
+  assert.deepEqual(h.toolNames(root).sort(), [TOOL_HANDOFF, TOOL_REPLAN].sort())
+
+  run = await h.runTool(root, TOOL_HANDOFF, { plan: 'executor must not hand off' })
+  assert.equal(run.ok, false)
+  assert.match(run.error.message, /can only be called by Planner/)
+  assert.equal(h.state(root).handoffCount, 1)
+
+  h.requestHeader(root)
+  assert.deepEqual(h.state(root).lastUsed, EXECUTOR)
+  run = await h.runTool(root, TOOL_REPLAN, { reason: 'API differs', summary: 'Read the code; no edits yet.' })
+  assert.equal(run.ok, true, run.error?.message)
+  state = h.state(root)
+  assert.deepEqual(state.pending, PLANNER)
+  assert.equal(state.activePlan.plan, '1. Change the parser. 2. Run the parser tests.')
+  assert.equal(state.handoffCount, 1)
+  assert.deepEqual(state.lastUsed, EXECUTOR)
+
+  h.requestHeader(root)
+  run = await h.runTool(root, TOOL_REPLAN, { reason: 'again', summary: 'planner must not replan' })
+  assert.equal(run.ok, false)
+  assert.match(run.error.message, /can only be called by Executor/)
+  assert.equal(h.state(root).activePlan.plan, '1. Change the parser. 2. Run the parser tests.')
+  assert.deepEqual(h.warnings(), [])
+})
+
+test('automatic review steers one latched Planner turn after each executor handoff', async () => {
+  const { h, root } = await boot()
+  await enable(h, root)
+  h.requestHeader(root)
+
+  let run = await h.runTool(root, TOOL_HANDOFF, {
+    plan: '1. Build feature A. 2. Run tests.',
+    replan_triggers: [],
+  })
+  assert.equal(run.ok, true, run.error?.message)
+  h.requestHeader(root)
+  assert.deepEqual(h.state(root).lastUsed, EXECUTOR)
+
+  h.turnStopping(root)
+  let state = h.state(root)
+  assert.deepEqual(state.pending, PLANNER)
+  assert.deepEqual(state.lastUsed, EXECUTOR)
+  assert.equal(state.reviewLatch, false)
+  assert.equal(root.steered.length, 1)
+  const firstReview = root.steered[0]
+  assert.equal(firstReview.source.kind, REVIEW_SOURCE)
+  assert.match(firstReview.content[0].text, /review/i)
+
+  // 同一批 turn-stopping 事件重复触发不会重复 steer。
+  h.turnStopping(root)
+  assert.equal(root.steered.length, 1)
+
+  // 消息被接受到日志后 latch 才落定。
+  h.append(root, 'user/message', firstReview)
+  assert.equal(h.state(root).reviewLatch, true)
+  h.requestHeader(root)
+  assert.deepEqual(h.state(root).lastUsed, PLANNER)
+  h.turnStopping(root)
+  assert.equal(root.steered.length, 1)
+
+  // Planner 新一轮 handoff 成功后，复核 latch 必须重新布防。
+  run = await h.runTool(root, TOOL_HANDOFF, {
+    plan: '1. Build feature A with the review fixes. 2. Run tests.',
+    replan_triggers: [],
+  })
+  assert.equal(run.ok, true, run.error?.message)
+  state = h.state(root)
+  assert.equal(state.handoffCount, 2)
+  assert.equal(state.reviewLatch, false)
+  h.requestHeader(root)
+  h.turnStopping(root)
+  assert.equal(root.steered.length, 2)
+  assert.equal(h.state(root).pending.model, 'gpt-5')
+
+  // 标记为 skip_review 的 handoff 不再自动复核，但仍把下一步停在 Planner。
+  h.append(root, 'user/message', root.steered[1])
+  h.requestHeader(root)
+  run = await h.runTool(root, TOOL_HANDOFF, {
+    plan: '1. Rename a private helper. 2. Run lint.',
+    replan_triggers: [],
+    skip_review: true,
+  })
+  assert.equal(run.ok, true, run.error?.message)
+  assert.equal(h.state(root).activePlan.skipReview, true)
+  h.requestHeader(root)
+  h.turnStopping(root)
+  assert.equal(root.steered.length, 2)
+  state = h.state(root)
+  assert.deepEqual(state.pending, PLANNER)
+  assert.deepEqual(state.lastUsed, EXECUTOR)
+  assert.deepEqual(h.warnings(), [])
+})
+
+test('repeated Executor tool errors return to Planner once and rearm after a new handoff', async () => {
+  const { h, root } = await boot()
+  await enable(h, root)
+  h.requestHeader(root)
+  let run = await h.runTool(root, TOOL_HANDOFF, { plan: '1. Read. 2. Patch. 3. Test.' })
+  assert.equal(run.ok, true, run.error?.message)
+  h.requestHeader(root)
+  assert.deepEqual(h.state(root).lastUsed, EXECUTOR)
+
+  h.failTool(root, 'read_file')
+  let state = h.state(root)
+  assert.equal(state.pending, null)
+  assert.equal(state.consecutiveErrorResults, 1)
+  assert.equal(root.injected.length, 0)
+
+  h.failTool(root, 'bash')
+  state = h.state(root)
+  assert.deepEqual(state.pending, PLANNER)
+  assert.equal(state.frictionLatch, false)
+  assert.equal(root.injected.length, 1)
+  const firstFriction = root.injected[0]
+  assert.equal(firstFriction.source.kind, FRICTION_SOURCE)
+  assert.match(firstFriction.content[0].text, /Planner/)
+
+  // 并行工具批次的后续失败不得重复触发注入。
+  h.failTool(root, 'read_file')
+  assert.equal(root.injected.length, 1)
+  assert.equal(root.selections.filter(selection => selection.model === 'gpt-5').length > 0, true)
+
+  h.append(root, 'user/message', firstFriction)
+  state = h.state(root)
+  assert.equal(state.frictionLatch, true)
+  assert.deepEqual(state.pending, PLANNER)
+  h.requestHeader(root)
+  assert.deepEqual(h.state(root).lastUsed, PLANNER)
+
+  // 新的 handoff 成功后才解除摩擦 latch。
+  run = await h.runTool(root, TOOL_HANDOFF, { plan: '1. Retry with a different approach. 2. Test.' })
+  assert.equal(run.ok, true, run.error?.message)
+  state = h.state(root)
+  assert.equal(state.frictionLatch, false)
+  assert.equal(state.consecutiveErrorResults, 0)
+  h.requestHeader(root)
+
+  h.failTool(root, 'read_file')
+  assert.equal(root.injected.length, 1)
+  h.failTool(root, 'bash')
+  assert.equal(root.injected.length, 2)
+  assert.equal(root.injected[1].source.kind, FRICTION_SOURCE)
+  assert.deepEqual(h.state(root).pending, PLANNER)
+  assert.deepEqual(h.warnings(), [])
+})
+
+test('a new user turn restarts on Planner and resets per-turn orchestration state', async () => {
+  const { h, root } = await boot()
+  await enable(h, root)
+  h.requestHeader(root)
+  let run = await h.runTool(root, TOOL_HANDOFF, { plan: '1. Do the work. 2. Test.' })
+  assert.equal(run.ok, true, run.error?.message)
+  h.requestHeader(root)
+  assert.equal(h.state(root).handoffCount, 1)
+
+  h.startTurn(root)
+  let state = h.state(root)
+  assert.equal(state.activePlan, null)
+  assert.equal(state.handoffCount, 0)
+  assert.deepEqual(state.pending, PLANNER)
+  assert.deepEqual(state.lastUsed, EXECUTOR)
+
+  h.requestHeader(root)
+  const selectionsBefore = root.selections.length
+  h.startTurn(root)
+  assert.equal(root.selections.length, selectionsBefore)
+  state = h.state(root)
+  assert.deepEqual(state.lastUsed, PLANNER)
+  assert.equal(state.pending, null)
+  assert.deepEqual(h.warnings(), [])
+})
+
+test('a model switch compaction failure halts, rolls back, and can be re-enabled by /on', async () => {
+  const { h, root } = await boot()
+  await enable(h, root)
+  h.requestHeader(root)
+  let run = await h.runTool(root, TOOL_HANDOFF, { plan: '1. Long change. 2. Verify.' })
+  assert.equal(run.ok, true, run.error?.message)
+  assert.deepEqual(h.state(root).pending, EXECUTOR)
+  const selectionsBefore = root.selections.length
+
+  h.append(root, 'turn/end', {
+    turn: 1,
+    reason: {
+      kind: 'error',
+      error: { code: 'MODEL_SWITCH_COMPACTION_FAILED', message: 'compaction failed' },
+    },
+  })
+
+  let state = h.state(root)
+  assert.equal(state.halted, true)
+  assert.equal(state.haltedMessage, 'compaction failed')
+  assert.equal(state.enabled, true)
+  assert.deepEqual(state.pending, PLANNER)
+  assert.deepEqual(state.lastUsed, PLANNER)
+  assert.equal(state.activePlan.plan, '1. Long change. 2. Verify.')
+  assert.equal(state.handoffCount, 1)
+  assert.equal(root.selections.length, selectionsBefore + 1)
+  assert.deepEqual(root.selections.at(-1), PLANNER)
+  assert.deepEqual(h.toolNames(root), [])
+  const status = (await h.sendCommand(root, '/orchestrator status')).result
+  assert.equal(status.kind, 'success')
+  assert.match(status.text, /paused \(model switch failed\)/)
+  assert.match(status.text, /Reason: compaction failed/)
+
+  const reenabled = (await h.sendCommand(root, '/orchestrator on')).result
+  assert.equal(reenabled.kind, 'success', reenabled.text)
+  state = h.state(root)
+  assert.equal(state.enabled, true)
+  assert.equal(state.halted, false)
+  assert.equal(state.haltedMessage, null)
+  assert.equal(state.activePlan, null)
+  assert.equal(state.handoffCount, 0)
+  assert.deepEqual(state.pending, PLANNER)
+  assert.deepEqual(h.toolNames(root).sort(), [TOOL_HANDOFF, TOOL_REPLAN].sort())
+  assert.deepEqual(h.warnings(), [])
+})
+
+test('autoReview: false leaves Executor in place and does not steer a review', async () => {
+  const h = createHarness()
+  await h.install({ autoReview: false })
+  const root = h.createAgent({ id: 'root' })
+  await enable(h, root)
+  h.requestHeader(root)
+  let run = await h.runTool(root, TOOL_HANDOFF, { plan: '1. Work. 2. Test.' })
+  assert.equal(run.ok, true, run.error?.message)
+  h.requestHeader(root)
+
+  h.turnStopping(root)
+  const state = h.state(root)
+  assert.deepEqual(state.pending, PLANNER)
+  assert.deepEqual(state.lastUsed, EXECUTOR)
+  assert.equal(state.activePlan.plan, '1. Work. 2. Test.')
+  assert.equal(state.enabled, true)
+  assert.equal(root.steered.length, 0)
+  assert.deepEqual(h.toolNames(root).sort(), [TOOL_HANDOFF, TOOL_REPLAN].sort())
+  assert.deepEqual(h.warnings(), [])
+})
+
+test('the maximum handoff budget is enforced before switching models', async () => {
+  const h = createHarness()
+  await h.install({ maxHandoffsPerTurn: 1, autoReview: false })
+  const root = h.createAgent({ id: 'root' })
+  await enable(h, root)
+  h.requestHeader(root)
+  let run = await h.runTool(root, TOOL_HANDOFF, { plan: '1. First pass.' })
+  assert.equal(run.ok, true, run.error?.message)
+  h.requestHeader(root)
+  run = await h.runTool(root, TOOL_REPLAN, { reason: 'blocked', summary: 'needs a new plan' })
+  assert.equal(run.ok, true, run.error?.message)
+  h.requestHeader(root)
+  const selectionsBefore = root.selections.length
+  run = await h.runTool(root, TOOL_HANDOFF, { plan: '1. Second pass.' })
+  assert.equal(run.ok, false)
+  assert.match(run.error.message, /Handoff budget exhausted/)
+  assert.equal(root.selections.length, selectionsBefore)
+  assert.equal(h.state(root).pending, null)
+  assert.deepEqual(h.state(root).lastUsed, PLANNER)
+  assert.deepEqual(h.warnings(), [])
+})
+
+test('removing an agent drops its registrations without affecting another session', async () => {
+  const { h, root } = await boot()
+  const other = h.createAgent({ id: 'other' })
+  await enable(h, root)
+  await enable(h, other)
+  assert.equal(root._internal.sections.length, 1)
+  assert.equal(other._internal.sections.length, 1)
+  assert.deepEqual(h.toolNames(root).sort(), [TOOL_HANDOFF, TOOL_REPLAN].sort())
+
+  h.removeAgent(root)
+  assert.equal(root._internal.sections.length, 0)
+  assert.equal(root._internal.contexts.length, 0)
+  assert.deepEqual(h.toolNames(root), [])
+  assert.deepEqual(h.toolNames(other).sort(), [TOOL_HANDOFF, TOOL_REPLAN].sort())
+  assert.equal(other._internal.sections.length, 1)
+
+  await h.sendCommand(other, '/orchestrator off')
+  assert.equal(h.state(other).enabled, false)
+  assert.deepEqual(h.warnings(), [])
+})

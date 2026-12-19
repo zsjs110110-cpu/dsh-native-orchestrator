@@ -1,0 +1,117 @@
+# dsh-native-orchestrator
+
+DeepSeek Harness（DSH）的双模型 Planner / Executor 编排插件。它在**同一个会话、同一份对话**里按角色切换模型，而不是把任务交给子代理；不依赖 Antigravity，也不止于搬运其他插件的提示词。
+
+> 状态：v0.1.0 已实现并通过 56 项单元 / 集成测试与客户端构建。**尚未安装到本机 DSH profile，也没有进行真实模型调用或页面内视觉验证**；安装与真实会话验证需要你另行确认。
+
+## 它能做什么
+
+- 在输入框的模型菜单里加入 **双模型编排** 入口和配置面板（中英文界面）。
+- 用 `/orchestrator on` 为会话保存 Planner、Executor 两条模型路由；Planner 规划并交接，Executor 执行；Executor 可以显式交回重规划。
+- 每次成功交接记录当前计划、重规划触发条件和交接次数，并切换下一步所用模型。
+- Executor 结束后，自动把本轮结果交回 Planner 复核一次（可配置关闭，也可由 Planner 对低风险改动使用 `skip_review` 跳过）。
+- 连续工具错误达到阈值时，把下一步交回 Planner 并注入一条失败摘要；成功交接或新的用户回合后重新布防。
+- 模型切换触发 DSH 压缩且压缩失败时，暂停编排、保留当前计划，并尝试切回上一条已记录的模型；`/orchestrator on` 可重新启用。
+- 手动选择了两条路由之外的模型时，编排进入暂停状态而不清空已保存的路由；选回 Planner 或 Executor 后自动恢复。
+
+## 安装
+
+包在本仓库中，可用于 DSH 的插件管理器安装。安装会修改 profile，请先确认。
+
+1. 在仓库目录执行 `npm install`。`client.js` 已随仓库提供；若修改了 `src/client`，执行 `npm run build`。
+2. 在 DSH 的中文/英文界面中打开 **Plugins → Add plugin**（插件 → 添加插件），选择本目录；也可让执行环境的 agent 用 `plugin_manager` 的 `install_bundle` 安装同一绝对路径。
+3. 安装结果以插件管理器返回的 `application` 与 `warnings` 为准。建议新建会话后再使用，以便 Host 插件在 `agent/created` 时安装会话级贡献。
+
+要求 DSH `^0.3.0-rc.4`，Node.js `>=20`。插件声明可从 DSH 安装目录解析的 `@deepseek-ai/*` 服务，自身运行依赖只有 `zod`。
+
+## 使用
+
+### 界面
+
+1. 打开输入框的模型菜单，找到 **双模型编排 / Two-model orchestration** 一行，点击进入面板。
+2. 分别选择 Planner 与 Executor 的模型；提供推理等级（effort）的模型会继续让你选择档位（或使用适配器默认）。
+3. 点 **启用 / Enable**。启用后同一对话里的模型会按交接在两者之间切换；新的一轮用户消息总是先由 Planner 开始。
+4. 面板可查看下一步/上一步角色、当前计划摘要、交接次数、自动复核状态；若处于暂停或压缩失败状态会显示原因和恢复入口。
+
+面板直接调用 DSH 的 `/orchestrator` 命令，所以命令行的所有规则同样适用于界面。两种入口共用同一个模型目录服务。
+
+键盘：`Tab` / `Shift+Tab` 在面板内循环移动焦点；方向键与 `Home`/`End` 在控件间导航（搜索框内仍用 `Home`/`End` 编辑文本）；`Escape` 在模型与 effort 子页中逐级返回，在编排面板主层由宿主模型菜单接管、返回模型菜单根层。模型目录部分供应商失败时，面板会提供刷新模型与重试入口：若当前 DSH 暴露共享目录刷新入口，刷新会同时更新原生模型菜单；否则只更新当前插件面板的目录快照。
+
+### 命令
+
+```text
+/orchestrator on planner=<provider>/<model>[@<effort>] executor=<provider>/<model>[@<effort>]
+/orchestrator on      复用本会话已保存的路由，并从 Planner 重新开始
+/orchestrator off     关闭编排；不改变当前模型
+/orchestrator status  查看路由、下一角色、计划摘要、交接预算和暂停原因
+```
+
+路由按第一个 `/` 切分 provider 与 model；effort 取 model 部分最后一个 `@` 后的内容。命令只对顶层会话生效，子代理会话会被拒绝。
+
+### 两条控制工具
+
+启用且未暂停时，顶层会话会获得两个工具；关闭、暂停或手动切出路由时它们自动从工具列表消失。
+
+- `orchestrator_handoff`（Planner）：提交 `plan`、可选 `replan_triggers`、可选 `skip_review`，把下一步交给 Executor。
+- `orchestrator_replan`（Executor）：提交 `reason`、`summary`，把控制权交回 Planner；原计划保留到下一次成功 handoff。
+
+如果调用者与当前角色不符、计划为空、参数超限或交接预算用完，工具会返回错误而不切换模型。
+
+## 行为细节
+
+- **交接预算**：每个 turn 最多 6 次成功 handoff（`maxHandoffsPerTurn`）。达到上限时 handoff 工具拒绝继续，要求 Planner 向用户说明卡点；新的 `turn/start` 重置预算。
+- **自动复核**：`autoReview`（默认开）且当前 handoff 未标记 `skip_review`，且手边没有已投递但尚未落账的复核消息时，Executor 停止后切回 Planner，并通过 `agent.steer` 让同一个 turn 继续。复核消息落为 `user/message` 后锁存；下一次成功 handoff 或新 turn 再解锁，避免重复复核死亡循环。
+- **摩擦回退**：默认连续 2 个失败工具结果（`frictionThreshold`）会把下一步切回 Planner，并注入一条带错误统计的用户消息。在消息真正被会话接受前，用内存标记防止并行工具批次重复注入；接受后由 projection 的 `frictionLatch` 持久防重，下一次成功 handoff 清除。
+- **压缩失败**：若 `turn/end` 的错误码为 `MODEL_SWITCH_COMPACTION_FAILED`，projection 置 `halted` 并保留计划/交接计数；live 监听器尝试选回 `lastUsed` 模型。`/orchestrator on`（复用已保存路由）会清除暂停状态。
+- **手动切换**：任一时刻用户通过原生模型选择器切到不属于已保存 Planner/Executor 的模型时，会话进入 `suspended`。选回任一路由后恢复；`/on` 会明确重新选择 Planner。
+- **校验**：`/orchestrator on` 会调用 `ctx.llm.resolveModelInfo` 检查两个路由的 `contextWindow`；指定了 effort 时还检查该模型声明了该 effort。缺失或无效时拒绝启用。Executor 的 contextWindow 小于 Planner 时给出警告但不阻止启用。
+- **同模型双 effort**：允许在同一个 provider/model 上选择两个不同 effort；插件会提示 DSH 将其视为同一模型，不会触发跨模型压缩门。
+- **状态存储**：所有编排状态由 `orchestrator` session projection 从既有会话事件（`command/*`、`model/selection`、`request/header`、`tool/call`、`tool/result`、`user/message`、`turn/*`）折叠得到；不新增 session 事件类型。服务重启后可从日志重建。
+- **清理**：插件卸载或 agent 销毁时注销提示词贡献、事件监听器和两个控制工具；不修改用户模型选择。
+
+## 配置
+
+默认配置随 bundle 提供（`cordis.patch.yml` 的 `config`，经 `src/config.js` 规范化）：
+
+```yaml
+autoReview: true
+maxHandoffsPerTurn: 6
+frictionThreshold: 2
+```
+
+- `autoReview`：布尔值。
+- `maxHandoffsPerTurn`、`frictionThreshold`：正整数。
+
+直接在包内修改 `cordis.patch.yml` 的对应值并重新加载插件即可生效；非法配置会在激活时失败并给出原因。
+
+## 已知限制与安全性
+
+- **Planner 只读不是安全边界**。它只是系统提示词中的约定；插件没有按角色拦截写文件、shell 或网络工具。需要强制限制时，请使用 DSH 自身的 permission / sandbox 机制，并注意两角色共用同一套会话工具。
+- 编排发生在**同一个顶层会话**；子代理不会安装这些贡献，也不能使用 `/orchestrator` 开启编排。子代理的模型路由仍由 DSH 自己的 subagent 机制决定。
+- **会带来额外模型调用和费用**。自动复核会在 Executor 结束后增加 Planner 的步骤；handoff/replan 以及其他正常步骤都由所选模型照常计费。切换模型可能让 DSH 用旧模型做压缩摘要（可能多次调用），并受 `compactionRetries` 影响。一次 turn 内最多 6 次成功交接，约等于最多 12 次换人；这不是 token 或金额上限。
+- Executor 的上下文窗口更小可能在切换时触发摘要或失败；失败时编排会暂停，而不是自动强行继续。
+- 第一版**没有**接入 DSH 的 plan mode，也没有做聊天内时间线、独立设置页或图形化状态面板；GUI 只有模型菜单中的入口与配置 pane。
+- 本插件不发起任何自己的模型 API 请求，但有复核/交接时会正常触发 DSH 的模型步骤；所选模型由 DSH 现有适配器提供，数据去向与费用遵循你的 DSH 配置。
+- 尚未在真实 DSH 页面或真实模型上验证；自动复核、摩擦回退与压缩失败恢复目前由模拟 Host 的事件顺序测试覆盖。请在启用前先在低风险会话中人工走一遍流程。
+
+## 开发与验证
+
+```bash
+npm install
+npm run build     # esbuild 打包 src/client -> client.js
+npm test          # node:test；56 项
+npm run check     # build + test
+```
+
+测试包括 bundle manifest / locale / icon、打包后的 Client 模块注册与无 effect 的 React 渲染冒烟、路由与参数校验、projection 纯折叠、协议文本、客户端工具函数，以及 `test/fake-dsh.js` 模拟 DSH Host 事件顺序后对插件装配、工具可见性、角色守卫、复核 latch、摩擦回退、turn 重置、压缩失败回滚和卸载清理的集成检查。模拟 Host 与无浏览器渲染不替代真实 DSH 运行时验证。
+
+主要文件：
+
+- `src/plugin.js`：Host 入口、命令、动态工具、live 事件桥接。
+- `src/projection.js`：`orchestrator` projection 的状态与视图。
+- `src/client/`：模型菜单入口、配置 pane、语言与样式。
+- `DESIGN.md`、`AUDIT-20261219.md`：设计草案与独立审计记录。
+
+## License
+
+MIT

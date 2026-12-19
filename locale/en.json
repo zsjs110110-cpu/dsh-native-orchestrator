@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Two-model orchestration",
+    "description": "Adds a Planner/Executor orchestration mode for this session's own model choices. Open the composer's model menu, choose Two-model orchestration, pick a model and thinking effort for each role, then Enable. While on, Planner and Executor alternate in the same conversation: Planner plans and hands off, Executor executes or returns for replanning, and a new user turn starts again with Planner. Automatic review sends a Planner review after an Executor turn ends, repeated tool errors return control to Planner, and a failed model-switch compaction pauses the session while preserving its plan. Planner-only editing is prompt agreement, not a sandbox. The plugin reads the local model catalog, adds two control tools to the top-level session while active, and causes normal selected-model steps for reviews and handoffs; those calls are billed by your model providers as usual. Use /orchestrator status or /orchestrator off at any time. Turning it off or selecting a model outside the saved pair stops orchestration and leaves the current model unchanged."
+  }
+}

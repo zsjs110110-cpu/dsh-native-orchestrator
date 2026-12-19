@@ -1,0 +1,7 @@
+- insert:
+    - id: orchestrator
+      name: dsh-native-orchestrator
+      config:
+        autoReview: true
+        maxHandoffsPerTurn: 6
+        frictionThreshold: 2

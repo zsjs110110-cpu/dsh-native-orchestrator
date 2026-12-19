@@ -1,0 +1,20 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="orch-icon-planner" x1="6" y1="13.6" x2="15" y2="22.4" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6FBBFF"/>
+      <stop offset="1" stop-color="#355BDD"/>
+    </linearGradient>
+    <linearGradient id="orch-icon-executor" x1="21" y1="13.6" x2="30" y2="22.4" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4FE0B2"/>
+      <stop offset="1" stop-color="#0B8F99"/>
+    </linearGradient>
+  </defs>
+  <circle cx="10.5" cy="18" r="4.4" fill="url(#orch-icon-planner)"/>
+  <circle cx="25.5" cy="18" r="4.4" fill="url(#orch-icon-executor)"/>
+  <g fill="none" stroke="#7C8AA0" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M13 14.4C15.8 7.9 20.2 7.9 23 14.4"/>
+    <path d="M20.9 13.7L23.2 14.8L21.8 16.9"/>
+    <path d="M23 21.6C20.2 28.1 15.8 28.1 13 21.6"/>
+    <path d="M15.1 22.3L12.8 21.2L14.2 19.1"/>
+  </g>
+</svg>

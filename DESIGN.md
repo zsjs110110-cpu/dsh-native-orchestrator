@@ -1,6 +1,6 @@
 # DSH 原生 Orchestrator 设计方案（含模型选择器 GUI）
 
-- 状态：**方案草案 rev2**（已吸收 `AUDIT-20261219.md`；没有实现、没有安装、没有改 profile）
+- 状态：**方案 rev2；已按本案实现 v0.1.0**（2026-12-19：Host、Client、测试已落地；尚未安装到本机 profile，未做真实模型调用与页面内验证）
 - 审计：`AUDIT-20261219.md`（Qwen，2026-12-19）；本版逐条核对、修订后的设计。
 - 日期：2026-12-19
 - 目标：DeepSeek Harness（DSH）0.3.0-rc.4，Desktop profile
@@ -113,8 +113,8 @@ Antigravity 官方把这种模式叫 **Orchestrator**：Planner 负责探索、�
 - **读**：slot 组件用 `useProjection('orchestrator')` 读 Host session projection，与 CLI 看到的是同一份权威状态；`useProjection('modelSelection')` 给出当前真实模型，用于预填 Planner。UI 不保存权威状态，只有未提交的草稿与 loading。
 - **写**：GUI 用 `ctx.remote.commands.execute(sessionId, '/orchestrator ...', [])` 走与输入斜杠命令完全相同的处理器和命令日志，然后等 projection 更新。失败通过 slot 的 `reportFailure` 显示，同时保持 pane 打开。
 - **代价**：走命令通道会在 Chat 留下 `/orchestrator` 的 command 回执（和通过 UI 切换 `/plan` 同类，不进模型上下文）。第一版接受它。若以后要完全无痕，需要专门的 Remote 接口加另一套持久化策略，而不是在 Client 造第二份状态；那会改动“session log 唯一真相”的设计，单独评估。
-- **目录**：每次打开 pane 从 `remote.models.catalog()` 读取当前目录，并跟随 DSH 已有的模型/设置更新通知刷新；或复用 `ctx.modelDirectories` 的同一缓存。只读，不重写原生模型选择逻辑。
-- **Client 模块**：同一 bundle 增加 `./client` 导出和 `dsh.client` manifest（`platform: web`、`immediately`、`inject` 及 DSH 的 Client 模块契约），由 DSH Client 加载器加载；仅注册 locale 与那两个 slot。**这不是加一行导出**：必须产出加载器认得的浏览器模块（`window.__ModuleLoader__.load({ id, factory(require) { ... } })` 形态或等价构建产物），并做 locale、样式和页面验证；M3 要按这份真实工作量计。沿用 DSH 主题 token 和 locale，不加载、替换或改写内置 UI 组件的 DOM。slot 契约给的是 `locked` / `dismiss` / `reportFailure` / `openPane`；我们的根按钮要自己写 `role="menuitem"`、`data-model-menu-pane="orchestrator"`，并依据 `locked` 设置自身的 `disabled`（`agent-team` 是现成参照）。pane 自己设置初始焦点；Escape、Tab 和焦点返回由模型菜单宿主处理。模型座在 activity 条展开时会隐藏，这期间不能操作它。
+- **目录**：pane 经 `ctx.modelDirectories.directoryFor(sessionId)` 复用 DSH 的共享目录快照与刷新通知，不重写原生模型选择逻辑。DSH 0.3.0-rc.4 对 ready 目录的 `load()` 直接返回缓存，部分 provider 失败没有公开重载入口；因此面板提供「刷新模型」：若当前版本的共享目录控制器暴露 `refresh()` 就调用它（特性检测，原生菜单同步更新；这是对内部字段的兼容性依赖），否则退回 `remote.models.catalog()` 仅更新插件面板的目录快照，宿主新快照到达时覆盖自动失效。
+- **Client 模块**：同一 bundle 增加 `./client` 导出和 `dsh.client` manifest（`platform: web`、`immediately`、`inject` 及 DSH 的 Client 模块契约），由 DSH Client 加载器加载；仅注册 locale 与那两个 slot。**这不是加一行导出**：必须产出加载器认得的浏览器模块（`window.__ModuleLoader__.load({ id, factory(require) { ... } })` 形态或等价构建产物），并做 locale、样式和页面验证；M3 要按这份真实工作量计。沿用 DSH 主题 token 和 locale，不加载、替换或改写内置 UI 组件的 DOM。slot 契约给的是 `locked` / `dismiss` / `reportFailure` / `openPane`；我们的根按钮要自己写 `role="menuitem"`、`data-model-menu-pane="orchestrator"`，并依据 `locked` 设置自身的 `disabled`（`agent-team` 是现成参照）。pane 自己设置初始焦点，并在面板内接管 Tab 焦点环（宿主在 detail pane 收到 Tab 会关闭菜单并丢失本地草稿）；Escape 在子页内由插件逐级返回，主层交给宿主返回模型菜单根层；命令执行期间控件失焦后由插件在结束后恢复焦点。模型座在 activity 条展开时会隐藏，这期间不能操作它。
 - **范围**：第一版只改这两个公开 slot；不改内置 `dsh-client-ui-model-selection`，也不改 `/model` 文本弹窗。
 
 ## 5. 运行流程
