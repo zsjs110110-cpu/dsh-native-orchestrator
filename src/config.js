@@ -2,11 +2,28 @@ export const DEFAULT_CONFIG = Object.freeze({
   autoReview: true,
   maxHandoffsPerTurn: 6,
   frictionThreshold: 2,
+  enforcePlannerReadOnly: true,
+  maxExecutorStepsPerHandoff: 12,
+  returnToPlannerOnUserMessage: true,
 })
 
 function positiveInteger(value, name) {
   if (!Number.isSafeInteger(value) || value < 1) {
     throw new Error(`orchestrator config: ${name} must be a positive safe integer`)
+  }
+  return value
+}
+
+function nonNegativeInteger(value, name) {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`orchestrator config: ${name} must be a non-negative safe integer`)
+  }
+  return value
+}
+
+function booleanFlag(value, name) {
+  if (typeof value !== 'boolean') {
+    throw new Error(`orchestrator config: ${name} must be a boolean`)
   }
   return value
 }
@@ -20,12 +37,8 @@ export function normalizeConfig(raw) {
   if (typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('orchestrator config must be an object')
   }
-  const autoReview = raw.autoReview ?? DEFAULT_CONFIG.autoReview
-  if (typeof autoReview !== 'boolean') {
-    throw new Error('orchestrator config: autoReview must be a boolean')
-  }
   return Object.freeze({
-    autoReview,
+    autoReview: booleanFlag(raw.autoReview ?? DEFAULT_CONFIG.autoReview, 'autoReview'),
     maxHandoffsPerTurn: positiveInteger(
       raw.maxHandoffsPerTurn ?? DEFAULT_CONFIG.maxHandoffsPerTurn,
       'maxHandoffsPerTurn',
@@ -33,6 +46,18 @@ export function normalizeConfig(raw) {
     frictionThreshold: positiveInteger(
       raw.frictionThreshold ?? DEFAULT_CONFIG.frictionThreshold,
       'frictionThreshold',
+    ),
+    enforcePlannerReadOnly: booleanFlag(
+      raw.enforcePlannerReadOnly ?? DEFAULT_CONFIG.enforcePlannerReadOnly,
+      'enforcePlannerReadOnly',
+    ),
+    maxExecutorStepsPerHandoff: nonNegativeInteger(
+      raw.maxExecutorStepsPerHandoff ?? DEFAULT_CONFIG.maxExecutorStepsPerHandoff,
+      'maxExecutorStepsPerHandoff',
+    ),
+    returnToPlannerOnUserMessage: booleanFlag(
+      raw.returnToPlannerOnUserMessage ?? DEFAULT_CONFIG.returnToPlannerOnUserMessage,
+      'returnToPlannerOnUserMessage',
     ),
   })
 }

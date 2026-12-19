@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { normalizeConfig } from './config.js'
 import {
+  CHECKPOINT_SOURCE,
   COMMAND_NAME,
   FRICTION_SOURCE,
+  PLANNER_READ_ONLY_CODE,
   REVIEW_SOURCE,
   TOOL_HANDOFF,
   TOOL_REPLAN,
@@ -20,13 +22,15 @@ import {
   nextRoleOf,
 } from './projection.js'
 import {
-  PROTOCOL_TEXT,
+  buildCheckpointMessage,
   buildFrictionMessage,
   buildOrchestratorContext,
+  buildProtocolText,
   buildReviewMessage,
   describeOrchestratorStatus,
   protocolRetirementText,
 } from './protocol.js'
+import { evaluatePlannerToolAccess, isPlannerGuardedStep } from './planner-guard.js'
 import { normalizeHandoffArgs, normalizeReplanArgs } from './tool-args.js'
 
 export const inject = ['agents', 'commands', 'llm', 'sessionProjections']
@@ -37,6 +41,7 @@ function errorMessage(error) {
 
 export async function apply(ctx, rawConfig) {
   const config = normalizeConfig(rawConfig)
+  const protocolText = buildProtocolText(config)
   const projection = await ctx.sessionProjections.register(makeOrchestratorProjection(config))
   const records = new Map()
 
@@ -320,6 +325,28 @@ export async function apply(ctx, rawConfig) {
     }
   }
 
+  function checkPlannerGuard(agent, record, exec) {
+    if (record.disposed || !config.enforcePlannerReadOnly) return null
+    if (exec?.agent != null && exec.agent !== agent) return null
+    const state = stateOf(agent)
+    if (!isPlannerGuardedStep(state)) return null
+    return evaluatePlannerToolAccess(exec)
+  }
+
+  function handleInboxClaimed(agent, record, payload) {
+    if (record.disposed || !config.returnToPlannerOnUserMessage) return
+    if (payload?.agent != null && payload.agent !== agent) return
+    if (payload?.message?.source?.kind !== 'user') return
+    try {
+      const state = stateOf(agent)
+      if (!isOrchestratorActive(state)) return
+      if (nextRoleOf(state) !== 'executor') return
+      trySelect(agent, state.planner, 'user message returned control to Planner')
+    } catch (error) {
+      warn('inbox claimed handling failed', error)
+    }
+  }
+
   function handleSessionEvent(agent, record, session, event) {
     if (record.disposed) return
     if (session?.id !== agent.session.id) return
@@ -329,6 +356,8 @@ export async function apply(ctx, rawConfig) {
       if (event?.type === 'turn/start') {
         record.frictionLatched = false
         record.reviewPending = false
+        record.checkpointPending = false
+        record.stepSawToolResult = false
         record.resetCommandId = null
         if (state.enabled && !state.halted && nextRoleOf(state) === 'executor') {
           trySelect(agent, state.planner, 'turn/start reset to Planner')
@@ -336,6 +365,8 @@ export async function apply(ctx, rawConfig) {
       } else if (event?.type === 'turn/end') {
         record.frictionLatched = false
         record.reviewPending = false
+        record.checkpointPending = false
+        record.stepSawToolResult = false
         const failure = event.data?.reason?.kind === 'error' ? event.data.reason.error : null
         if (
           state.halted
@@ -344,10 +375,50 @@ export async function apply(ctx, rawConfig) {
         ) {
           trySelect(agent, state.lastUsed, 'turn/end rollback after a failed model switch')
         }
+      } else if (event?.type === 'step/start' || event?.type === 'request/header') {
+        record.stepSawToolResult = false
+      } else if (event?.type === 'tool/result') {
+        if (lastRoleOf(state) === 'executor') {
+          record.stepSawToolResult = true
+        }
+      } else if (event?.type === 'step/end') {
+        const sawToolResult = record.stepSawToolResult
+        record.stepSawToolResult = false
+        if (
+          sawToolResult
+          && config.maxExecutorStepsPerHandoff > 0
+          && isOrchestratorActive(state)
+          && lastRoleOf(state) === 'executor'
+          && nextRoleOf(state) === 'executor'
+          && state.executorStepsSinceHandoff >= config.maxExecutorStepsPerHandoff
+          && !state.checkpointLatch
+          && !record.checkpointPending
+        ) {
+          record.checkpointPending = true
+          if (!trySelect(agent, state.planner, 'executor step checkpoint returned to Planner')) {
+            record.checkpointPending = false
+          } else {
+            try {
+              agent.inject(
+                makeUserMessage(
+                  buildCheckpointMessage(
+                    state.executorStepsSinceHandoff,
+                    config.maxExecutorStepsPerHandoff,
+                  ),
+                  CHECKPOINT_SOURCE,
+                ),
+              )
+            } catch (error) {
+              record.checkpointPending = false
+              warn('could not inject the executor checkpoint notice', error)
+            }
+          }
+        }
       } else if (event?.type === 'user/message') {
         const kind = event.data?.source?.kind
         if (kind === REVIEW_SOURCE) record.reviewPending = false
         if (kind === FRICTION_SOURCE) record.frictionLatched = true
+        if (kind === CHECKPOINT_SOURCE) record.checkpointPending = false
       } else if (event?.type === 'command/run') {
         if (event.data?.name === COMMAND_NAME && typeof event.data.commandId === 'string') {
           let action = null
@@ -366,6 +437,8 @@ export async function apply(ctx, rawConfig) {
           if (event.data.kind === 'success') {
             record.frictionLatched = false
             record.reviewPending = false
+            record.checkpointPending = false
+            record.stepSawToolResult = false
           }
           record.resetCommandId = null
         }
@@ -375,6 +448,8 @@ export async function apply(ctx, rawConfig) {
       if (!isOrchestratorActive(state)) {
         record.frictionLatched = false
         record.reviewPending = false
+        record.checkpointPending = false
+        record.stepSawToolResult = false
       }
       syncTools(agent, record)
     } catch (error) {
@@ -394,10 +469,19 @@ export async function apply(ctx, rawConfig) {
 
       const failed = result?.isError === true
       if (!failed) {
-        if (exec?.name === TOOL_HANDOFF) record.frictionLatched = false
+        if (exec?.name === TOOL_HANDOFF) {
+          record.frictionLatched = false
+          record.checkpointPending = false
+        }
         return
       }
       if (exec?.name === TOOL_HANDOFF || exec?.name === TOOL_REPLAN) return
+      if (
+        result?.error?.code === PLANNER_READ_ONLY_CODE
+        || result?.error?.info?.code === PLANNER_READ_ONLY_CODE
+      ) {
+        return
+      }
 
       if (record.frictionLatched) return
       if (state.frictionLatch) {
@@ -477,6 +561,8 @@ export async function apply(ctx, rawConfig) {
       toolDisposers: [],
       frictionLatched: false,
       reviewPending: false,
+      checkpointPending: false,
+      stepSawToolResult: false,
       resetCommandId: null,
     }
     records.set(agent.id, record)
@@ -511,7 +597,7 @@ export async function apply(ctx, rawConfig) {
           retirement: protocolRetirementText(),
           text: () => {
             try {
-              return isOrchestratorActive(stateOf(agent)) ? PROTOCOL_TEXT : ''
+              return isOrchestratorActive(stateOf(agent)) ? protocolText : ''
             } catch {
               return ''
             }
@@ -526,11 +612,37 @@ export async function apply(ctx, rawConfig) {
             try {
               return buildOrchestratorContext(stateOf(agent), config, {
                 reviewPending: record.reviewPending,
+                checkpointPending: record.checkpointPending,
               })
             } catch {
               return ''
             }
           },
+        }))
+        own(agent.ctx.on('tools/pre-execute', (exec, next) => {
+          try {
+            const denial = checkPlannerGuard(agent, record, exec)
+            if (denial != null) {
+              return { kind: 'deny', reason: denial.reason, info: denial.info }
+            }
+          } catch (error) {
+            warn('planner read-only pre-execute check failed', error)
+          }
+          return next()
+        }, { prepend: true }))
+        if (typeof agent.ctx.tools?.guard === 'function') {
+          own(agent.ctx.tools.guard((exec) => {
+            try {
+              const denial = checkPlannerGuard(agent, record, exec)
+              if (denial != null) return denial
+            } catch (error) {
+              warn('planner read-only guard failed', error)
+            }
+            return undefined
+          }))
+        }
+        own(agent.ctx.on('agent/inbox/claimed', (payload) => {
+          handleInboxClaimed(agent, record, payload)
         }))
         own(agent.ctx.on('session/event', (session, event) => {
           handleSessionEvent(agent, record, session, event)

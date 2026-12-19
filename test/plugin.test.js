@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHarness } from './fake-dsh.js'
 import {
+  CHECKPOINT_SOURCE,
   FRICTION_SOURCE,
+  PLANNER_READ_ONLY_CODE,
   REVIEW_SOURCE,
   TOOL_HANDOFF,
   TOOL_REPLAN,
@@ -199,7 +201,7 @@ test('handoff and replan are guarded by role and handoff result records the plan
   assert.deepEqual(h.warnings(), [])
 })
 
-test('runtime context references the handoff call until compaction restores the full plan', async () => {
+test('runtime context references the handoff call while keeping triggers visible for Executor until compaction', async () => {
   const { h, root } = await boot()
   await enable(h, root)
   h.requestHeader(root)
@@ -212,7 +214,7 @@ test('runtime context references the handoff call until compaction restores the 
   let context = contextOf(root)
   assert.match(context, /active_plan: see the latest successful orchestrator_handoff call \(full text not repeated\)/)
   assert.equal(context.includes('SECRET-PLAN-PAYLOAD'), false)
-  assert.equal(context.includes('SECRET-TRIGGER'), false)
+  assert.match(context, /replan_triggers:\n- SECRET-TRIGGER: parser output differs/)
   assert.equal(context.includes('skip_review:'), false)
 
   h.append(root, 'compaction/summary', {})
@@ -416,27 +418,208 @@ test('Executor control-tool misuse is not counted as an execution failure', asyn
   assert.deepEqual(h.warnings(), [])
 })
 
-test('Planner read-only is a prompt agreement: ordinary write tools are not blocked', async () => {
-  const { h, root } = await boot()
-  await enable(h, root)
-  h.requestHeader(root)
-  let writes = 0
-  const dispose = root.ctx.tools.register({
-    name: 'write_file',
-    description: 'test-only workspace write',
+function registerDummyTool(agent, name, counter) {
+  return agent.ctx.tools.register({
+    name,
+    description: `test-only ${name}`,
     parameters: { type: 'object', properties: {}, additionalProperties: true },
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] },
     async execute() {
-      writes += 1
-      return 'written'
+      counter.count += 1
+      return 'ok'
     },
   })
+}
+
+test('Planner read-only guard blocks mutations in Planner steps and same-step trailing calls', async () => {
+  const { h, root } = await boot()
+  await enable(h, root)
+  h.requestHeader(root)
+  const writes = { count: 0 }
+  const reads = { count: 0 }
+  const edits = { count: 0 }
+  const shells = { count: 0 }
+  const d1 = registerDummyTool(root, 'write', writes)
+  const d2 = registerDummyTool(root, 'read', reads)
+  const d3 = registerDummyTool(root, 'str_replace_editor', edits)
+  const d4 = registerDummyTool(root, 'bash', shells)
+
+  // Normal Planner step: mutations blocked, read-only allowed, no friction counted.
+  let res = await h.runTool(root, 'write', { path: 'x.txt', content: 'hi' })
+  assert.equal(res.ok, false)
+  assert.equal(res.error.info?.code, PLANNER_READ_ONLY_CODE)
+  assert.equal(writes.count, 0)
+
+  res = await h.runTool(root, 'str_replace_editor', { command: 'str_replace', path: 'x.txt' })
+  assert.equal(res.ok, false)
+  assert.equal(res.error.info?.code, PLANNER_READ_ONLY_CODE)
+  assert.equal(edits.count, 0)
+
+  res = await h.runTool(root, 'bash', { command: 'npm test' })
+  assert.equal(res.ok, false)
+  assert.equal(res.error.info?.code, PLANNER_READ_ONLY_CODE)
+  assert.equal(shells.count, 0)
+  assert.equal(h.state(root).consecutiveErrorResults, 0)
+  assert.equal(root.injected.length, 0)
+
+  assert.equal((await h.runTool(root, 'read', { path: 'x.txt' })).ok, true)
+  assert.equal((await h.runTool(root, 'str_replace_editor', { command: 'view', path: 'x.txt' })).ok, true)
+  assert.equal((await h.runTool(root, 'bash', { command: 'git status' })).ok, true)
+  assert.equal(reads.count, 1)
+  assert.equal(edits.count, 1)
+  assert.equal(shells.count, 1)
+
+  // Same-step trailing write right after handoff (lastUsed=planner, next=executor) is still blocked.
+  assert.equal((await h.runTool(root, TOOL_HANDOFF, { plan: '1. Write file. 2. Run tests.' })).ok, true)
+  res = await h.runTool(root, 'write', { path: 'x.txt', content: 'sneaky' })
+  assert.equal(res.ok, false)
+  assert.equal(res.error.info?.code, PLANNER_READ_ONLY_CODE)
+  assert.equal(writes.count, 0)
+
+  // Monotonic tools.guard() still denies even if another pre-execute listener returns allow.
+  const stopOverride = root.ctx.on('tools/pre-execute', async () => ({ kind: 'allow' }), { prepend: true })
+  res = await h.runTool(root, 'write', { path: 'x.txt', content: 'override' })
+  assert.equal(res.ok, false)
+  assert.equal(res.error.info?.code, PLANNER_READ_ONLY_CODE)
+  assert.equal(writes.count, 0)
+  stopOverride()
+
+  // Once Executor's request/header arrives (lastUsed=executor, next=executor), writes and shell run.
+  h.requestHeader(root)
+  assert.equal((await h.runTool(root, 'write', { path: 'x.txt', content: 'ok' })).ok, true)
+  assert.equal((await h.runTool(root, 'bash', { command: 'npm test' })).ok, true)
+  assert.equal(writes.count, 1)
+  assert.equal(shells.count, 2)
+
+  // Same-step trailing write right after replan (lastUsed=executor, next=planner) is blocked.
+  assert.equal((await h.runTool(root, TOOL_REPLAN, { reason: 'r', summary: 's' })).ok, true)
+  res = await h.runTool(root, 'write', { path: 'x.txt', content: 'after-replan' })
+  assert.equal(res.ok, false)
+  assert.equal(res.error.info?.code, PLANNER_READ_ONLY_CODE)
+  assert.equal(writes.count, 1)
+
+  d1(); d2(); d3(); d4()
+  assert.deepEqual(h.warnings(), [])
+})
+
+test('enforcePlannerReadOnly: false restores prompt-only agreement', async () => {
+  const { h, root } = await boot({ enforcePlannerReadOnly: false })
+  await enable(h, root)
+  h.requestHeader(root)
+  const writes = { count: 0 }
+  const dispose = registerDummyTool(root, 'write_file', writes)
   const run = await h.runTool(root, 'write_file', { path: 'x.txt' })
   assert.equal(run.ok, true)
-  assert.equal(writes, 1)
+  assert.equal(writes.count, 1)
   assert.match(root._internal.sections[0].text(), /not a technical sandbox/)
   dispose()
   assert.deepEqual(h.warnings(), [])
+})
+
+test('periodic Executor checkpoint returns to Planner once and rearms after handoff', async () => {
+  const { h, root } = await boot({ maxExecutorStepsPerHandoff: 3 })
+  await enable(h, root)
+  h.requestHeader(root)
+  const reads = { count: 0 }
+  const dispose = registerDummyTool(root, 'read', reads)
+
+  assert.equal((await h.runTool(root, TOOL_HANDOFF, { plan: '1. Investigate and fix.' })).ok, true)
+
+  // Steps 1 and 2 do not trigger checkpoint.
+  h.requestHeader(root)
+  assert.equal((await h.runTool(root, 'read', {})).ok, true)
+  h.endStep(root)
+  h.requestHeader(root)
+  assert.equal((await h.runTool(root, 'read', {})).ok, true)
+  h.endStep(root)
+  assert.equal(h.state(root).executorStepsSinceHandoff, 2)
+  assert.equal(root.injected.length, 0)
+
+  // Step 3 with a tool result triggers checkpoint on step/end.
+  h.requestHeader(root)
+  assert.equal((await h.runTool(root, 'read', {})).ok, true)
+  h.endStep(root)
+  assert.equal(root.injected.length, 1)
+  assert.equal(root.injected[0].source.kind, CHECKPOINT_SOURCE)
+  assert.deepEqual(h.state(root).pending, PLANNER)
+  assert.match(contextOf(root), /reviewing: yes/)
+
+  // Repeated step/end does not double-inject.
+  h.endStep(root)
+  assert.equal(root.injected.length, 1)
+
+  // Committing the checkpoint message persists checkpointLatch and keeps reviewing: yes.
+  h.append(root, 'user/message', root.injected[0])
+  assert.equal(h.state(root).checkpointLatch, true)
+  assert.match(contextOf(root), /reviewing: yes/)
+
+  // Next handoff resets counter and rearms checkpoint.
+  h.requestHeader(root)
+  assert.equal(h.state(root).executorStepsSinceHandoff, 0)
+  assert.equal((await h.runTool(root, TOOL_HANDOFF, { plan: '2. Continue.' })).ok, true)
+  assert.equal(h.state(root).checkpointLatch, false)
+  for (let i = 0; i < 3; i += 1) {
+    h.requestHeader(root)
+    assert.equal((await h.runTool(root, 'read', {})).ok, true)
+    h.endStep(root)
+  }
+  assert.equal(root.injected.length, 2)
+  assert.equal(root.injected[1].source.kind, CHECKPOINT_SOURCE)
+
+  // A step without any tool results does not trigger checkpoint.
+  h.requestHeader(root)
+  assert.equal((await h.runTool(root, TOOL_HANDOFF, { plan: '3. Finish with text.' })).ok, true)
+  for (let i = 0; i < 3; i += 1) {
+    h.requestHeader(root)
+    h.endStep(root)
+  }
+  assert.equal(root.injected.length, 2)
+  dispose()
+  assert.deepEqual(h.warnings(), [])
+})
+
+test('maxExecutorStepsPerHandoff: 0 disables periodic checkpoints', async () => {
+  const { h, root } = await boot({ maxExecutorStepsPerHandoff: 0 })
+  await enable(h, root)
+  h.requestHeader(root)
+  const reads = { count: 0 }
+  const dispose = registerDummyTool(root, 'read', reads)
+  assert.equal((await h.runTool(root, TOOL_HANDOFF, { plan: '1. Long run.' })).ok, true)
+  for (let i = 0; i < 15; i += 1) {
+    h.requestHeader(root)
+    assert.equal((await h.runTool(root, 'read', {})).ok, true)
+    h.endStep(root)
+  }
+  assert.equal(root.injected.length, 0)
+  dispose()
+})
+
+test('mid-turn user messages return control to Planner when enabled', async () => {
+  const { h, root } = await boot()
+  await enable(h, root)
+  h.requestHeader(root)
+  assert.equal((await h.runTool(root, TOOL_HANDOFF, { plan: '1. Edit code.' })).ok, true)
+  h.requestHeader(root)
+  assert.deepEqual(h.state(root).lastUsed, EXECUTOR)
+  assert.equal(h.state(root).pending, null)
+
+  // Non-user messages do not pull control back to Planner.
+  h.claimUserMessage(root, { id: 'rc-1', role: 'user', content: [], source: { kind: 'runtime-context' } })
+  h.claimUserMessage(root, { id: 'rv-1', role: 'user', content: [], source: { kind: REVIEW_SOURCE } })
+  assert.equal(h.state(root).pending, null)
+
+  // Real user interruption switches next step back to Planner immediately.
+  h.claimUserMessage(root)
+  assert.deepEqual(h.state(root).pending, PLANNER)
+
+  // Opt-out leaves Executor selected.
+  const off = await boot({ returnToPlannerOnUserMessage: false })
+  await enable(off.h, off.root)
+  off.h.requestHeader(off.root)
+  assert.equal((await off.h.runTool(off.root, TOOL_HANDOFF, { plan: '1. Edit code.' })).ok, true)
+  off.h.requestHeader(off.root)
+  off.h.claimUserMessage(off.root)
+  assert.equal(off.h.state(off.root).pending, null)
 })
 
 test('a new user turn restarts on Planner and resets per-turn orchestration state', async () => {

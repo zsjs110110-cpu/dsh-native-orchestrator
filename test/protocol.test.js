@@ -3,15 +3,24 @@ import test from 'node:test'
 import { applyOrchestratorEvent, initialOrchestratorState, makeOrchestratorProjection } from '../src/projection.js'
 import {
   PROTOCOL_TEXT,
+  buildCheckpointMessage,
   buildFrictionMessage,
   buildOrchestratorContext,
+  buildProtocolText,
   buildReviewMessage,
   describeOrchestratorStatus,
   shouldEchoActivePlan,
 } from '../src/protocol.js'
 import { TOOL_HANDOFF, TOOL_REPLAN } from '../src/routes.js'
 
-const CONFIG = Object.freeze({ autoReview: true, maxHandoffsPerTurn: 6, frictionThreshold: 2 })
+const CONFIG = Object.freeze({
+  autoReview: true,
+  maxHandoffsPerTurn: 6,
+  frictionThreshold: 2,
+  enforcePlannerReadOnly: true,
+  maxExecutorStepsPerHandoff: 12,
+  returnToPlannerOnUserMessage: true,
+})
 const projection = makeOrchestratorProjection(CONFIG)
 const viewOf = projection.wire.view
 
@@ -55,19 +64,25 @@ function enabledState() {
   ])
 }
 
-test('protocol text is short, role neutral and names both control tools', () => {
+test('protocol text is short, role neutral and reflects read-only guard mode', () => {
   assert.equal(typeof PROTOCOL_TEXT, 'string')
   // Guard against regressing the cache-friendly prefix budget (was 1991
   // characters before the v0.1 cache pass).
   assert.ok(PROTOCOL_TEXT.length < 1800)
   assert.match(PROTOCOL_TEXT, /Planner/)
   assert.match(PROTOCOL_TEXT, /Executor/)
+  assert.match(PROTOCOL_TEXT, /blocked while Planner is active/)
+  assert.match(PROTOCOL_TEXT, /periodic execution checkpoints/)
   assert.equal(PROTOCOL_TEXT.includes(TOOL_HANDOFF), true)
   assert.equal(PROTOCOL_TEXT.includes(TOOL_REPLAN), true)
   assert.equal(/Antigravity|Google Deepmind|You are Antigravity/i.test(PROTOCOL_TEXT), false)
+
+  const soft = buildProtocolText({ ...CONFIG, enforcePlannerReadOnly: false })
+  assert.ok(soft.length < 1800)
+  assert.match(soft, /not a technical sandbox/)
 })
 
-test('dynamic context is absent while inactive and keeps the plan pointer compact while active', () => {
+test('dynamic context is absent while inactive and keeps triggers visible for Executor without repeating the plan', () => {
   assert.equal(buildOrchestratorContext(initialOrchestratorState(), CONFIG), '')
 
   const state = enabledState()
@@ -77,8 +92,9 @@ test('dynamic context is absent while inactive and keeps the plan pointer compac
   assert.match(context, /handoff_budget: 1\/6 used this turn/)
   assert.match(context, /active_plan: see the latest successful orchestrator_handoff call \(full text not repeated\)/)
   assert.equal(context.includes('1. Inspect the failing test.'), false)
-  assert.equal(context.includes('API shape differs'), false)
+  assert.match(context, /replan_triggers:\n- API shape differs\n- the same test fails twice/)
   assert.equal(context.includes('skip_review:'), false)
+  assert.equal(context.includes('executorStepsSinceHandoff'), false)
   assert.match(context, /<\/orchestrator_state>$/)
 })
 
@@ -148,6 +164,12 @@ test('review and friction injection text is explicit and names the allowed tool'
   const friction = buildFrictionMessage(3, 2)
   assert.match(friction, /3 times in a row/)
   assert.match(friction, /threshold 2/)
+
+  const checkpoint = buildCheckpointMessage(12, 12)
+  assert.match(checkpoint, /12 steps/)
+  assert.match(checkpoint, /checkpoint limit 12/)
+  assert.match(checkpoint, new RegExp(TOOL_HANDOFF))
+  assert.match(checkpoint, new RegExp(TOOL_REPLAN))
 })
 
 test('status covers off, on, manual suspension and switch failure', () => {
@@ -156,6 +178,9 @@ test('status covers off, on, manual suspension and switch failure', () => {
   assert.match(off, /Planner: \(not set\)/)
   assert.match(off, /Executor: \(not set\)/)
   assert.match(off, /Auto review: on/)
+  assert.match(off, /Planner read-only guard: on/)
+  assert.match(off, /Executor checkpoint: 0\/12 steps/)
+  assert.match(off, /Return to Planner on user message: on/)
   assert.equal(off.includes('Next role:'), false)
 
   const on = enabledState()

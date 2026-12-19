@@ -1,7 +1,9 @@
 import { z } from 'zod'
 import {
+  CHECKPOINT_SOURCE,
   COMMAND_NAME,
   FRICTION_SOURCE,
+  PLANNER_READ_ONLY_CODE,
   REVIEW_SOURCE,
   TOOL_HANDOFF,
   TOOL_REPLAN,
@@ -12,7 +14,7 @@ import {
 import { normalizeHandoffArgs } from './tool-args.js'
 
 export const PROJECTION_KEY = 'orchestrator'
-export const STATE_VERSION = 3
+export const STATE_VERSION = 4
 
 const routeSchema = z.union([
   z.null(),
@@ -58,9 +60,11 @@ const stateSchema = z.object({
   executor: routeSchema,
   activePlan: activePlanSchema,
   handoffCount: z.number().int().nonnegative(),
+  executorStepsSinceHandoff: z.number().int().nonnegative(),
   consecutiveErrorResults: z.number().int().nonnegative(),
   reviewLatch: z.boolean(),
   frictionLatch: z.boolean(),
+  checkpointLatch: z.boolean(),
   halted: z.boolean(),
   haltedMessage: z.string().nullable(),
   pending: routeSchema,
@@ -84,6 +88,10 @@ const viewSchema = z.object({
   handoffCount: z.number().int().nonnegative(),
   maxHandoffsPerTurn: z.number().int().positive(),
   autoReview: z.boolean(),
+  enforcePlannerReadOnly: z.boolean(),
+  executorStepsSinceHandoff: z.number().int().nonnegative(),
+  maxExecutorStepsPerHandoff: z.number().int().nonnegative(),
+  returnToPlannerOnUserMessage: z.boolean(),
   consecutiveErrorResults: z.number().int().nonnegative(),
   reviewLatch: z.boolean(),
   frictionLatch: z.boolean(),
@@ -97,9 +105,11 @@ export function initialOrchestratorState() {
     executor: null,
     activePlan: null,
     handoffCount: 0,
+    executorStepsSinceHandoff: 0,
     consecutiveErrorResults: 0,
     reviewLatch: false,
     frictionLatch: false,
+    checkpointLatch: false,
     halted: false,
     haltedMessage: null,
     pending: null,
@@ -152,6 +162,11 @@ function isFailedToolResult(data) {
   return data?.message?.isError === true || data?.error != null
 }
 
+function isPlannerReadOnlyDenial(data) {
+  return data?.error?.code === PLANNER_READ_ONLY_CODE
+    || data?.error?.info?.code === PLANNER_READ_ONLY_CODE
+}
+
 /**
  * Pure fold over committed session events. It never reads outside state and
  * never performs a model switch or an injection.
@@ -198,9 +213,11 @@ export function applyOrchestratorEvent(state, event) {
           executor,
           activePlan: null,
           handoffCount: 0,
+          executorStepsSinceHandoff: 0,
           consecutiveErrorResults: 0,
           reviewLatch: false,
           frictionLatch: false,
+          checkpointLatch: false,
           halted: false,
           haltedMessage: null,
           pendingCalls: [],
@@ -213,9 +230,11 @@ export function applyOrchestratorEvent(state, event) {
           enabled: false,
           activePlan: null,
           handoffCount: 0,
+          executorStepsSinceHandoff: 0,
           consecutiveErrorResults: 0,
           reviewLatch: false,
           frictionLatch: false,
+          checkpointLatch: false,
           halted: false,
           haltedMessage: null,
           pendingCalls: [],
@@ -250,6 +269,14 @@ export function applyOrchestratorEvent(state, event) {
       let pending = state.pending
       if (pending != null && selectionEquals(pending, observed)) pending = null
       if (pending !== state.pending) next = { ...next, pending }
+      if (next.enabled && !next.halted) {
+        const observedRole = roleForSelection(next, observed)
+        if (observedRole === 'executor') {
+          next = { ...next, executorStepsSinceHandoff: next.executorStepsSinceHandoff + 1 }
+        } else if (observedRole === 'planner' && next.executorStepsSinceHandoff !== 0) {
+          next = { ...next, executorStepsSinceHandoff: 0 }
+        }
+      }
       return next
     }
 
@@ -296,8 +323,12 @@ export function applyOrchestratorEvent(state, event) {
 
       const call = state.pendingCalls.find(entry => entry.callId === callId)
       if (isFailedToolResult(data)) {
-        if (call?.name === TOOL_HANDOFF || call?.name === TOOL_REPLAN) {
-          // 控制工具被拒（例如角色不符）是协议误用，不是执行工具失败。
+        if (
+          call?.name === TOOL_HANDOFF
+          || call?.name === TOOL_REPLAN
+          || isPlannerReadOnlyDenial(data)
+        ) {
+          // 控制工具被拒（例如角色不符）或 Planner 只读护栏拦截不是执行工具失败。
           return next
         }
         return { ...next, consecutiveErrorResults: state.consecutiveErrorResults + 1 }
@@ -313,9 +344,11 @@ export function applyOrchestratorEvent(state, event) {
             epoch: state.compactionEpoch,
           },
           handoffCount: state.handoffCount + 1,
+          executorStepsSinceHandoff: 0,
           consecutiveErrorResults: 0,
           reviewLatch: false,
           frictionLatch: false,
+          checkpointLatch: false,
         }
       }
 
@@ -329,6 +362,9 @@ export function applyOrchestratorEvent(state, event) {
       }
       if (kind === FRICTION_SOURCE && !state.frictionLatch) {
         return { ...state, frictionLatch: true }
+      }
+      if (kind === CHECKPOINT_SOURCE && !state.checkpointLatch) {
+        return { ...state, checkpointLatch: true }
       }
       return state
     }
@@ -346,9 +382,11 @@ export function applyOrchestratorEvent(state, event) {
         ...state,
         activePlan: null,
         handoffCount: 0,
+        executorStepsSinceHandoff: 0,
         consecutiveErrorResults: 0,
         reviewLatch: false,
         frictionLatch: false,
+        checkpointLatch: false,
         pendingCalls: [],
       }
 
@@ -390,6 +428,10 @@ function buildView(state, config) {
     handoffCount: state.handoffCount,
     maxHandoffsPerTurn: config.maxHandoffsPerTurn,
     autoReview: config.autoReview,
+    enforcePlannerReadOnly: config.enforcePlannerReadOnly,
+    executorStepsSinceHandoff: state.executorStepsSinceHandoff,
+    maxExecutorStepsPerHandoff: config.maxExecutorStepsPerHandoff,
+    returnToPlannerOnUserMessage: config.returnToPlannerOnUserMessage,
     consecutiveErrorResults: state.consecutiveErrorResults,
     reviewLatch: state.reviewLatch,
     frictionLatch: state.frictionLatch,
