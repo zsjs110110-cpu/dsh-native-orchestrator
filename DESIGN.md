@@ -1,0 +1,353 @@
+# DSH 原生 Orchestrator 设计方案（含模型选择器 GUI）
+
+- 状态：**方案草案 rev2**（已吸收 `AUDIT-20261219.md`；没有实现、没有安装、没有改 profile）
+- 审计：`AUDIT-20261219.md`（Qwen，2026-12-19）；本版逐条核对、修订后的设计。
+- 日期：2026-12-19
+- 目标：DeepSeek Harness（DSH）0.3.0-rc.4，Desktop profile
+- 暂定包名：`dsh-native-orchestrator`（npm 上未被占用；`dsh-orchestrator` 已有其他项目）
+
+## 1. 一句话方案
+
+做一个轻量的 **Host + Client DSH bundle**：让同一个会话按角色切换模型，而不是把工作丢给子代理；并把开关和两条路由接进输入框旁的模型选择器（第 4 节）。
+
+用户显式开启后，会话处于 Planner（规划/复核）或 Executor（执行）角色；两个角色共享同一份会话上下文，靠 DSH 原生的 `agent.model.select()` 在 step 边界换模型，靠普通工具完成交接。不新增 agent preset，不替换 DSH 的提示词、工具或压缩，不并行，也不创建子代理。
+
+## 2. 背景：做的是哪一种“双模型”
+
+Antigravity 官方把这种模式叫 **Orchestrator**：Planner 负责探索、写计划和复核，Executor 负责搜索、编辑、构建和测试；遇到阻碍时 Executor 交回 Planner 修改计划，改完后再次交给 Executor。它是同一会话内的双向交接，不是“每次调用一个更强的顾问”的 Advisor 模式。
+
+本方案对应前者。Claude Code 的 `/advisor` 是另一种东西：主模型不变，在某个时刻请一个顾问阅读完整对话并返回建议，主模型自己继续。它不在这份方案的第一版范围内（可作为后续的一个独立模式）。
+
+### 2.1 与 `dsh-antigravity-preset` 的差别
+
+社区插件 `dsh-antigravity-preset` 0.8.7 已经实现了 Orchestrator，而且功能更全（还有 Swarm、focus、多段压缩等）。它值得借鉴的是“要做什么”，本方案换的是“怎样贴合 DSH”：
+
+| 维度 | `dsh-antigravity-preset` | 本方案 |
+|---|---|---|
+| 接入方式 | 新增一个完整的 agent preset，使用它就要用这套完整配置 | Host 行为 + Client 菜单，挂在用户现有 preset 的会话上 |
+| 提示词 | 从 Antigravity 实机数据提取的 Gemini system prompt | 不搬运；DSH 自己的 prompt 不变，只追加一小段模型中立的角色协议 |
+| 工具 | 用 DSH 的 fs/shell 重写 6 个与 Antigravity 同名的工具 | 不重写任何现有工具；只增加 2 个编排控制工具 |
+| Planner 只读 | 用工具名列表和 shell 文本启发式在 `tools/pre-execute` 拦截 | 第一版只做提示词软约束，不假装是安全边界 |
+| 状态 | 插件自己的事件记录 + projection，部分配置写 storage | 唯一持久来源是 session log；用 projection 从已有事件推导，不新增事件类型 |
+| 上下文压缩 | 自带 300k 阈值的软压缩并重注入计划 | 完全交给 DSH 自己的压缩，只在压缩后重新提供当前计划 |
+| 复核 | 单独的 reviewing 阶段 | 复核用同一个 Planner 角色，不额外造状态 |
+| 范围 | 一整套“像 Antigravity”的替换层 | 一个小而独立的编排插件 |
+
+这样做的主要收益是：升级 DSH 时依赖面更小；用户现有的提示词、工具、权限格式和压缩策略不被打断；两个模型只是在某些步骤换一个 `ModelSelection`，故障面也更窄。
+
+## 3. 用户看到什么
+
+默认关闭。用户在自己的会话里输入（路由示例，不是具体模型推荐）：
+
+```text
+/orchestrator on planner=<provider>/<model>[@<effort>] executor=<provider>/<model>[@<effort>]
+/orchestrator on        # 复用本会话上一次保存的路由，重新进入自 Planner 开始的状态
+/orchestrator off
+/orchestrator status
+```
+
+路由用 DSH 的实际 provider id 和 model id，可用 effort 必须是该模型在 DSH 中实际提供的 effort；插件不猜能力，也不把展示名当 id。比较是否为同一模型时比较 DSH 规范化后的完整选择（provider、model、effort）。两条有效选择完全相同时直接报错：那是单模型，没有编排收益。
+
+`on` 先完成校验，再把**下一次尚未开始准备的 step** 的模型设为 Planner。已经在跑的 step 不会被中途换模型。`off` 不修改当前模型，也不清除已保存的两条路由，只退出编排，把模型控制权交还用户；如果希望回到之前的模型，用户自己选即可。
+
+`status` 至少显示：启用或已暂停、两条路由、当前角色、当前计划摘要、本回合已用交接数。`/orchestrator` 命令及其输出只落在 session log 的 command 事件里，不会作为用户消息发给模型。
+
+### 角色与状态
+
+不另存一份会漂移的 phase。角色直接从 DSH 现有的 `modelSelection` 投影推导，但必须区分它的两个时点：
+
+| 读法 | 定义 | 用途 |
+|---|---|---|
+| 下一步角色 `nextRole` | `pending ?? lastUsed` 与两条路由比较 | 工具执行时的角色校验（与 `agent.model.current()` 一致）、`status` 的“下一步” |
+| 上一步角色 `lastRole` | `lastUsed` 与两条路由比较 | `agent/turn-stopping` 判断刚结束的是谁、界面上的“上一条由谁回答” |
+
+每次 `select()` 后到对应 `request/header` 写入前，`next` 已是新模型而 `lastUsed` 还是旧模型；这是正常的 split 状态，不能把“当前角色”当单值。`useProjection('modelSelection')` 的 wire 字段是 `lastUsed` 和 `next`，两者都可能为 `undefined`，使用时要判空。
+
+编排是否生效另由配置门和状态门决定：`enabled` 来自命令；`halted` 来自模型切换失败事件；用户手动选到两条路由之外的模型会被视为接管，记作 `suspended`，不自动改回。`suspended` / `halted` 时提示词、工具和控制钩子都不生效，直到下一次成功的 `/orchestrator on`。这两个门不是新的角色状态，分别从模型选择与错误事件推导。GUI 摘要显示“关闭 / 已启用 / 已暂停 · 手动切换 / 已暂停 · 切换模型失败”，都不是独立 phase。复核也不是状态，只是 Planner 角色收到的上下文消息。
+
+“两条路由不完全相同”按完整三元组比较：允许同 provider、同 model、只换 effort。这种组合在 DSH 里不发换模型通知、也不经过后文的换模型压缩门，可作为便宜的降级模式；UI 应标注“同模型 · 双档位”，不把它叫作“两个模型”。
+
+## 4. 模型选择器里的 GUI
+
+### 4.1 可行性：可以，而且有现成的官方扩展槽
+
+本机 DSH 0.3.0-rc.4 的 Client 里，输入框旁的模型选择器由 `dsh-client-ui-model-selection` 提供，并给插件留了两个 **session-scoped** 槽（已在运行中的 Client 的 Slots 里核实）：
+
+- `conversation.input.model.options`：列表槽。它把插件的根菜单项追加在原生“模型”和“思考强度”两行之后。现成的 `agent-team`（Agent teamwork）就占了一项。
+- `conversation.input.model.pane`：keyed 槽。根菜单项用 `openPane({ key, title })` 打开对应的 240px 详情 pane；现成的 `agent-team` 也已在用。
+
+所以可以做出“在同一模型选择器里选择模式”的体验，但不等同于插到原生 model 单选列表里：入口是同一菜单底部的一个新模式项，点开是我们的 pane。两个模型与各自思考强度也能自由选：数据源与内置选择器相同，`remote.models.catalog()` 按 provider → model 给出 `reasoning.efforts` 和 `reasoning.defaultEffort`，effort 只能选该模型实际公布的值。第一版只接输入框旁的模型选择器（composer model seat）；`/model` 文本弹窗也属于模型选择，但它不消费这两个 slot，保持原样，`/orchestrator` 命令继续可用。
+
+### 4.2 入口与 pane 的交互
+
+根菜单会多一项（其余原生项保持不变）：
+
+```text
+模型选择器（输入框旁）
+  模型          DeepSeek V4.1 Flash       ›
+  思考强度      高                          ›
+  ...
+  双模型编排    关                          ›
+  Agent teamwork  关                        ›
+```
+
+“双模型编排”是普通菜单项，带 `data-model-menu-pane="orchestrator"`；点开后是：
+
+```text
+双模型编排
+  Planner    Kimi K2 Thinking · 高           ›
+  Executor   DeepSeek V4.1 Flash · 中         ›
+
+  [ 启用 ]                                     关闭
+```
+
+1. **从未配置**：打开 pane 时，Planner 预填当前模型选择（当前模型与 effort），Executor 尚未选择。用户点 Executor 行进入本 pane 内的模型选择子页：先选 provider/model，再选该模型公布的 effort。两项都有且不完全相同，“启用”才可提交。
+2. **选择列表**：和原生 `/model` 一样按 provider 分组并搜索、滚动；加载失败的 provider 不可选并显示原因。模型没有 reasoning 元数据时不伪造档位，显示“该模型不支持思考强度”，保存时不带 effort；有则列出 `efforts`，默认选中该模型的 `defaultEffort`，用户可改选任意一档。若两条路由只是同 model 不同 effort，摘要要注明“同模型 · 双档位”（见前文角色说明），不要暗示跨模型。
+3. **草稿与原子应用**：在 pane 里改选只改本地草稿，按“启用”/“应用”才一次提交两条完整选择。中途关掉菜单不会改会话状态。已启用时改选后按“应用”等价于重新 `/orchestrator on`：下一步回到 Planner 开始，正在执行的 step 不受影响；应提示用户这一点。
+4. **已启用**：根项摘要变为“已启用”（可加简短的角色摘要）；pane 里显示当前角色、计划摘要，并提供“关闭”。“关闭”等价 `/orchestrator off`，不修改当前模型。若用户用原生模型行选了这两条路由之外的模型，摘要显示“已暂停 · 手动切换”，pane 可点恢复（走 `/orchestrator on` 复用上次路由）。
+5. 子代理不显示该入口（沿用 `agent-team` 对 subagent 的隐藏做法）；只有用户可在菜单里开关/改路由。模型自己的工具仍然只有 handoff/replan，不能自行改配置或打开/关闭编排。
+6. 状态变化后，原生模型行仍显示当前真正在用的模型（Planner 或 Executor）；“双模型编排”项表达模式与两条路由。这是两个不同的事实，不要互相取代。
+
+### 4.3 读写、模块与代价
+
+- **读**：slot 组件用 `useProjection('orchestrator')` 读 Host session projection，与 CLI 看到的是同一份权威状态；`useProjection('modelSelection')` 给出当前真实模型，用于预填 Planner。UI 不保存权威状态，只有未提交的草稿与 loading。
+- **写**：GUI 用 `ctx.remote.commands.execute(sessionId, '/orchestrator ...', [])` 走与输入斜杠命令完全相同的处理器和命令日志，然后等 projection 更新。失败通过 slot 的 `reportFailure` 显示，同时保持 pane 打开。
+- **代价**：走命令通道会在 Chat 留下 `/orchestrator` 的 command 回执（和通过 UI 切换 `/plan` 同类，不进模型上下文）。第一版接受它。若以后要完全无痕，需要专门的 Remote 接口加另一套持久化策略，而不是在 Client 造第二份状态；那会改动“session log 唯一真相”的设计，单独评估。
+- **目录**：每次打开 pane 从 `remote.models.catalog()` 读取当前目录，并跟随 DSH 已有的模型/设置更新通知刷新；或复用 `ctx.modelDirectories` 的同一缓存。只读，不重写原生模型选择逻辑。
+- **Client 模块**：同一 bundle 增加 `./client` 导出和 `dsh.client` manifest（`platform: web`、`immediately`、`inject` 及 DSH 的 Client 模块契约），由 DSH Client 加载器加载；仅注册 locale 与那两个 slot。**这不是加一行导出**：必须产出加载器认得的浏览器模块（`window.__ModuleLoader__.load({ id, factory(require) { ... } })` 形态或等价构建产物），并做 locale、样式和页面验证；M3 要按这份真实工作量计。沿用 DSH 主题 token 和 locale，不加载、替换或改写内置 UI 组件的 DOM。slot 契约给的是 `locked` / `dismiss` / `reportFailure` / `openPane`；我们的根按钮要自己写 `role="menuitem"`、`data-model-menu-pane="orchestrator"`，并依据 `locked` 设置自身的 `disabled`（`agent-team` 是现成参照）。pane 自己设置初始焦点；Escape、Tab 和焦点返回由模型菜单宿主处理。模型座在 activity 条展开时会隐藏，这期间不能操作它。
+- **范围**：第一版只改这两个公开 slot；不改内置 `dsh-client-ui-model-selection`，也不改 `/model` 文本弹窗。
+
+## 5. 运行流程
+
+正常路径：
+
+1. 新用户消息到达；会话以 Planner 开始（若上一回合结束在 Executor 或异常未收尾，`turn/start` 的 live 监听器把下一步切回 Planner；`halted` 除外）。
+2. Planner 读上下文，决定：
+   - 纯问答、审查、澄清问题 → 直接回复，回合结束；
+   - 需要动手 → 调用 `orchestrator_handoff` 写计划。
+3. handoff 成功，下一步模型切到 Executor。计划、触发条件都在工具调用记录里，两条模型共享同一段对话。
+4. Executor 按计划做，调用现有工具；完成时用普通文字汇报。它不需要再调用“完成”工具。
+5. Executor 准备结束回合时（必须满足 `lastRole === 'executor'`）：
+   - 正常交接且 `autoReview` 开启、当前 handoff 尚无复核 latch：插件切回 Planner，并用 `agent.steer` 注入“请按计划复核”的说明，让同一个 turn 继续；
+   - 交接时 `skip_review: true`，或配置关闭复核：不开启复核，回合正常结束，只为下一次用户消息预先把模型选回 Planner。
+6. Planner 复核后如果通过，直接给最终答复；发现缺口，再次 handoff。重复步骤 3–5，直到通过或达到本回合交接上限。
+
+自动复核的触发条件是**合取**，不能只写“autoReview 开着”：`autoReview && !skipReviewForCurrentHandoff && lastRole === 'executor' && reviewLatch === false`。否则 Planner 复核通过后再次停在 turn-stopping 时会被再次 steer，变成不消耗 handoff 预算的死循环（审计 G1）。插件用 `createUserMessage` 构造 `source.kind = 'orchestrator:review'` 的复核消息传给 `agent.steer`；该消息被接受后落成 `user/message`，projection 依此置 `reviewLatch`。成功的下一次 handoff 与新 `turn/start` 清 latch。同一批内的同步重入另用内存 latch 防重，日志里的 latch 才是跨重启依据。
+
+另一条路径是 Executor 主动交回：调用 `orchestrator_replan(reason, summary)`，下一步立即切回 Planner。Planner 看到原计划、执行摘要和失败证据后，修改计划再次 handoff，或向用户说明卡点。
+
+第一版还有一次**硬故障兜底**（不再叫“摩擦检测”）：Executor 角色下，DSH 标记为错误的 `tool/result` 连续达到阈值（默认 2）时，插件自动切回 Planner 并注入一条 `source.kind = 'orchestrator:friction'` 的上下文。它只覆盖未知工具、spawn/abort、sandbox 拒绝等基础设施错误；**不覆盖编译/测试失败**。原因是 `dsh-tool-bash` / `pwsh` 把非零退出作为普通成功结果返回，`exitCode` 只在执行期 canonical value 里，durable `tool/result` 没有它。因此“测试失败后是否重规划”靠 Executor 按 `replan_triggers` 主动交回 + Planner 复核，不能靠自动计数。用同步的 `tools/result` 触发：达到阈值时 `agent.model.select(planner)` 并 `agent.inject()`；并行 tool batch 的多个错误只交回一次，用内存 latch 防同批重复，durable latch 来自这条 `user/message`，成功 handoff 或 `turn/start` 清零。`tools/result` 在下一步准备前同步执行，切模型赶得上；但它在 durable `tool/result` 追加之前触发，所以日志里 `model/selection` 可能排在触发它的 `tool/result` 之前，projection 重放不能假设因果顺序。
+
+以后若要让非零退出也成为可回放信号，可用 `tools/post-execute` 读活体 `value.exitCode`，以 `additionalContexts` 写一条带插件 source kind 的 `user/message`；这会给失败命令增加上下文，还要定义哪些退出码算失败、如何重置计数，因此不放进 v1。
+
+用户中途插话时，消息给当前角色看到，不自动触发换人。若需要重新规划，由 Executor 调用 `replan`；或者在下一回合使用 `/orchestrator on` 重新开始。第一版不做“用户一说话就清零计划”这种过度反应。
+
+### 5.1 换模型不是免费动作：DSH 的换模型压缩门（B1）
+
+DSH 0.3.0-rc.4 的 `dsh-compaction-basic` 在 `agent/pre-step` 监听模型变化（只比较 provider + model；只换 effort 不算变化）。切到新路由时，它要求把历史压到目标模型的阈值以下：
+
+- 目标适配器没有声明 `contextWindow`：直接抛 `TargetPressureConfigError`。
+- 估计 token 已达目标阈值：触发压缩，摘要请求使用**上一条路由**的模型（`answeredRoute ?? latest header`）。
+- 历史过大而无安全压缩区间，或重试后仍超阈值：抛错，外层包成 `MODEL_SWITCH_COMPACTION_FAILED`。
+- 该异常发生在 `preStep` 内，整个 turn 以 error 结束，**不经过 `agent/turn-stopping`**；`request/header` 仍是旧模型，`pending` 留在目标模型，出现 `next=Executor / lastUsed=Planner` 的 split。下一条消息还可能重复撞门。
+
+这是现有 DSH 的硬门，插件不能绕过。设计应对：
+
+1. `/orchestrator on` 用 `ctx.llm.resolveModelInfo()` 校验两条路由都声明了 `context.contextWindow`；缺的拒绝并指出具体 route，不等运行时炸。
+2. 选型指南（**提示但不硬拒**）：优先让 Executor 的 contextWindow 不小于 Planner 的；若更小，提示“切到 Executor 可能触发 DSH 摘要（由上一模型生成，额外计费），长对话中还可能切换失败”。同模型不同 effort 不触发通知和压缩门；同 provider 不同 model 仍过门，只能期望 provider 端缓存更友好。
+3. 监听 `turn/end`：当 `reason.kind === 'error'` 且 `reason.error.code === 'MODEL_SWITCH_COMPACTION_FAILED'` 时，projection 记 `halted`；live 监听者用 `agent.model.select()` 把下一步切回失败前的 `lastUsed`，防止下一条消息再撞同一门。`halted` 显示“已暂停 · 切换模型失败”，撤销提示词、工具和控制钩子；只有成功的 `/orchestrator on`（或 `/off`）清除它。
+4. 额外调用成本：每次跨 provider/model 的切换都会做一次压缩压力检查；若超阈值，还会按 DSH 的 `compactionRetries` 策略发起摘要。摘要用上一模型，费用必须算进编排成本，不能只算 prompt cache。
+5. `/on` 成功时（包括从 halted 恢复）按 5.2 清计划与预算，重新从 Planner 开始。
+
+### 5.2 重挂 `/orchestrator on` 的语义（G3）
+
+`/on` 是一次**重开编排**，不是只换路由：
+
+- 清空 `activePlan`、`review` / `friction` latch、每回合 handoff 计数和连续错误计数；把 `next` 设为 Planner，清 `halted`。
+- 不取消已经开始的 step，也不回滚已发生的工具调用/结果；当前 step 仍用原模型跑完，下一个模型 step 才由 Planner 接手，并会看到那些结果。所以“当前 step 不受影响”只对这一个 step 成立，**本回合剩余步骤都受影响**。
+- 空闲时 `/on`：下一次用户消息从 Planner 开始。回合中途应用：Planner 接着同一个 turn 继续，能看到执行到一半的现场，自行决定继续还是重做；GUI 在已启用时点“应用”要提示这一点。
+- `/off` 只退出编排，不停正在跑的 step、不改当前模型；要中止执行动作请用 DSH 原来的取消控制。
+
+## 6. 两个控制工具
+
+只在会话启用且未暂停时可见；它们只改变下一步的模型和插件上下文，不执行任务。
+
+### `orchestrator_handoff`
+
+**只能由 Planner 调用。**
+
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| `plan` | string，必填 | 给 Executor 的可执行计划：目标、关键约束、步骤、验证方法。计划要简短具体，不写客套话 |
+| `replan_triggers` | string[]，可选 | 执行过程中遇到哪些情况应停止并交回 Planner，例如“接口与假设不符”“同一验证连续失败两次”“需要改变范围或数据模型” |
+| `skip_review` | boolean，可选，默认 false | 仅为低风险、机械性的小改动用；完成后跳过自动复核 |
+
+成功时：记录当前计划为活动计划，并把下一步模型切到 Executor。失败时（错误角色、空计划、超过本回合上限等）返回普通工具错误，不换模型，也不覆盖旧计划。
+
+### `orchestrator_replan`
+
+**只能由 Executor 调用。**
+
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| `reason` | string，必填 | 简短说明为什么需要重新规划 |
+| `summary` | string，必填 | 已完成什么、什么失败、证据和当前文件/命令状态 |
+
+成功时：把下一步模型切回 Planner。旧计划仍保留在上下文中供 Planner 修改，不立即清空。
+
+**不设** `complete` / `finish` 工具：模型给出最终文字答复就是完成。多一个必须记得调用的完成工具只会增加失败模式。
+
+每次成功 handoff 计入本回合的交接预算，默认 `maxHandoffsPerTurn: 6`，可由 bundle 配置调整。达到上限后 handoff 工具拒绝并提示 Planner 向用户总结卡点；下一条用户消息重置计数。这样可以防止两个模型礼貌地无限互相交球。
+
+## 7. 提示词与缓存
+
+通过每个 agent 自己的 `agent.ctx.systemPrompt` 追加一小段协议，**不替换、不重写** DSH 的原提示词，也不声称另一个身份。协议保持简短、语言中性，说明：
+
+- Planner：理解需求；纯问题直接答；有行动价值时才写计划交接；复核时对照计划检查证据和结果；不亲自实现修改。
+- Executor：以最新计划为准；只在计划范围内工作；遇到 `replan_triggers` 应立刻交回；完成时汇报改动、验证和未决问题。
+- 两个角色都知道工具只负责交接，不应空转或为了“显得在编排”而调用。
+
+随角色变化的事实放在 `ctx.systemPrompt.context()` 的运行时上下文里，例如当前角色、是否为复核、当前计划、触发条件和交接预算。它不是 system prompt 的一部分：DSH 会把它作为带 `runtime-context` source 的 **user-role 消息**追加到对话尾部。不要把整段对话再复制一遍。上下文用明确分隔标记包住计划文本，提示词里说明那是指令数据。第一版的协议文本目标在几百 token 内，计划本身按任务需要取最小充分信息。
+
+DSH 的内建 `installModelSelection` 在 provider/model 改变时已经自动插入一条 `[model changed: ...]` 的 `model-selection` 用户消息；协议不要再播报“你换人了”，只说当前该做什么。effort-only 变化不会插这条通知。
+
+缓存上的取舍：
+
+- 协议文本静态；角色与计划走运行时上下文（追加的 user/message），不因换角色重写 system 前缀。
+- 不在 Planner/Executor 之间切换工具 schema：两个控制工具在 active 期间一直可见，分阶段靠提示词和工具自己的状态校验；进入 `suspended` / `halted` 才整组移除。每次工具可见性变化，DSH 会自动追加 `developer/message` 的 tool-addition / tool-removal 通知——这是原生副作用，不由插件控制。因此启用、暂停、恢复都会在对话里留下一条工具变化消息，验收和 UI 不能假装没有。
+- 启用/禁用会改变提示词和工具集，接受这次缓存影响；换模型或换 provider 也可能让 provider 端缓存失效。这是这套模式的固有成本。另见 §5.1 的额外摘要调用。
+- DSH 的上下文压缩**不会压缩或重建 system prompt**。它追加 `compaction/summary` 和替换用的 `user/message`，让已保留的 runtime-context 快照被遮蔽；下一次 preStep 的运行时上下文投影会重新发一份完整快照（包括来自 projection 的当前活动计划）。不需要插件自己监听压缩或改历史。
+- runtime context 快照语义上被新版本取代后不会从历史里删除。每回合最多约 `maxHandoffsPerTurn`（默认 6）份计划/触发条件文本留在对话里，直到 DSH 压缩收走。以 plan + triggers 约 200 tokens 估，最坏约 1.2k tokens/回合的重复上下文；这也是要把 plan 写短的理由。
+
+把默认值换算成成本上限（**只是交接次数上限，不是 token 天花板**）：最多 6 次成功 handoff；每次 handoff 至少是一次 Planner→Executor 切换，若还经过自动复核，再加一次 Executor→Planner 切换，所以单回合最多约 12 次路由切换。每次跨 provider/model 的路由切换都会触发一次 DSH 的压缩压力检查；超阈值时，摘要本身可以是多次模型调用（按 `compactionRetries`）。此外两个角色内部的模型步数、工具调用数没有因为本插件减少，也没有额外 token 预算。因此不能把 `maxHandoffsPerTurn` 当作费用保证，只能说“最多 6 次交接、约 12 次换人、最多约 6 次自动复核和 6 份计划快照”。
+
+## 8. 状态与持久化
+
+坚持 DSH 的原则：**session log 是唯一真相**。注册一个名为 `orchestrator` 的 session projection：
+
+- 定义完整：`key`、`stateSchema`、`stateVersion`、`init(header, inheritedEventCount)`、同步纯函数 `apply(state, event)`，以及给 Client 的 `wire.viewSchema` + `wire.view`。通过声明合并把 `orchestrator` 加入 `SessionProjectionMap`；`init` 用 `inheritedEventCount` 正确处理 fork 前缀，不能从首个 live seq 猜。`apply` 对无关事件返回同一 state 引用，`wire.view` 未变化时也复用引用。注册用 `await ctx.sessionProjections.register(definition)`，随插件 fibre 释放。
+- `apply` 不得调用 `model.select`、不得注入消息、不得读外部状态。`stateVersion` 随状态字段或 fold 语义变化递增，让旧检查点失效。
+
+folding 的输入（全部是已有事件）：
+
+| 已有事件 | 用途 |
+|---|---|
+| `command/run` + `command/done`（成功） | 开关、两条路由。`command/run.args` 是 verbatim rawInput；`recordInput` 必须保持默认 true，否则 args 不入日志、状态不可重放。只解析我们自己的参数语法，`command/done` 为 success 才生效。 |
+| `model/selection` + `request/header` | 维护 pending / lastUsed 与 nextRole / lastRole；用户选中范围之外的路由 → `suspended`。 |
+| `tool/call` + `tool/result` | 成功的 handoff 更新 activePlan；replan；handoff 计数；错误结果计数。`model/selection` 可能先于解释它的成功/失败 `tool/result` 出现，fold 必须按 durable 顺序处理，并等 `tool/result` 才确认操作成功。 |
+| `user/message`（仅本插件 source kind） | 自动复核 `orchestrator:review`、摩擦交回 `orchestrator:friction` 的 durable latch；不把普通用户消息或别的插件通知当 latch。 |
+| `turn/start` | 新用户回合：清零 handoff 计数、连续错误数、activePlan、review/friction latch。**不在 apply 里换模型。** |
+| `turn/end` | `reason.kind === 'error'` 且 `reason.error.code === 'MODEL_SWITCH_COMPACTION_FAILED'` → `halted`；由下一次成功的 `/orchestrator on` 或 `/off` 清除。 |
+| `compaction/*` | 不改状态；DSH 会在下一步重新发 runtime context，activePlan 仍在 state 里。 |
+
+主要状态字段：`enabled`、`planner`、`executor`、`activePlan`、`handoffCount`、`consecutiveErrorResults`、`reviewLatch`、`frictionLatch`、`halted`，以及用于推导角色的 `pending` / `lastUsed`。角色本身仍是推导值，不存成独立 phase。不注册新的事件类型，不用审计用的 plugin record，不写自己的 JSON 文件。
+
+**动作在 projection 外面**。新增一个 live `session/event` 监听 `turn/start`：若 enabled、未 halted、且 nextRole 是 executor（上一回合未正常收尾），同步调用 `agent.model.select(planner)`。这个事件在 `agent-loop` 首次 `model.current()` 之前发生，赶得上下一步的 preStep；错误、取消、preStep reject 这些不经过 `agent/turn-stopping` 的路径也由它兜底。上一版把“必要时设回 Planner”写在 projection 的 `turn/start` 行，是错的（审计 G2）。
+
+瞬时重入保护（同一批多个 `tools/result` 等）只放内存；消息被 accepted 后，durable latch 以日志中的 source kind 为准。重启后不能凭丢失的内存 latch 推断“没触发过”。GUI 的启用、关闭、应用路由走 `/orchestrator` 命令，仍由同一批 `command/*` 事件驱动，不增加状态来源；Client 只是这个 projection 的另一个读者。
+
+Fork 继承会话前缀，因此默认继承启用状态、路由、当前计划、latch 和 halted 状态——与 DSH 原生 plan mode 随分叉继承一致。用户可在分叉里 `/orchestrator off`。`init` 必须按 `inheritedEventCount` 处理前缀；不能在此后靠“重放时再发一次消息”修正。
+
+## 9. 接入点清单
+
+| 需求 | DSH 原生位置 |
+|---|---|
+| 按 agent 注册提示词、工具和监听 | `agent.ctx`（在 `agent/created` 取得；不能只注册成全局，干扰别的会话或子代理） |
+| 用户开关与查询 | **全局** `ctx.commands.register()`，命令事件进 session log；handler 对子代理/非根 agent 返回错误 |
+| 换下一步模型 | `agent.model.select({ provider, model, reasoningEffort? })`（完整选择；在 step 边界生效） |
+| 下一步注入说明而不唤醒 | `agent.inject()`：用于工具结果触发的摩擦交回 |
+| 正在停止的 turn 继续保持开启 | `agent/turn-stopping` 中 `agent.steer()`：用于自动复核 |
+| 工具错误兜底 | 同步 `tools/result` 中计数，达阈值时 `select` + `inject`；`tools/post-execute` 的 `additionalContexts` 只是未来非零退出方案的候选，不是时序所需 |
+| 新回合及失败兜底 | live `session/event` 监听 `turn/start`（在 preStep 前 `select(planner)`）与 `turn/end`（识别 `MODEL_SWITCH_COMPACTION_FAILED`，回退 `lastUsed` 并置 halted） |
+| 模型切换校验 | `ctx.llm.resolveModelInfo()`，检查两条路由都声明 `contextWindow` |
+| 工具可见性 | `agent.ctx.tools.register()` 注册；离开 active（暂停、off、halted）时 dispose，回来再注册。DSH 会自动追加 `developer/message` 的 tool-addition / tool-removal |
+| 派生状态 | `ctx.sessionProjections`，不使用新增 session 事件 |
+| 提示词 | `agent.ctx.systemPrompt.section()` + `.context()` |
+| 模型选择器根入口 | Client `ctx.slots.inject('conversation.input.model.options')`；`id: 'orchestrator'`，点击 `openPane({ key: 'orchestrator', title })` |
+| 模型选择器配置 pane | Client `ctx.slots.inject('conversation.input.model.pane', key: 'orchestrator')`；`useProjection('orchestrator')` 读状态 |
+| 模型/effort 目录与提交 | `ctx.remote.models.catalog()`；`ctx.remote.commands.execute(sessionId, '/orchestrator …', [])` |
+
+三个容易踩空的接入约束：
+
+- `/orchestrator` **必须全局注册**，不能挂在 `agent.ctx` 下——否则还没有启用的会话根本输入不了这个命令。全局的代价是它会出现在所有会话/子代理的命令列表；handler 用 root agent 判断拒绝非目标调用，投影也只处理该会话。**不能设 `recordInput: false`**，否则 `command/run.args` 缺失，重启后的路由无法恢复。命令事件里的 `args` 是 verbatim rawInput，只需解析插件自己的参数语法；事件已是结构化字段，不需要重切整条命令行。
+- 工具可见性用 `agent.ctx.tools.register()` 的 disposer 做，不用 `tools/pre-execute` 的启发式读写拦截。停用/启用工具会让 DSH 自己追加工具变更的 `developer/message`，这不属于插件可省略的消息。
+- 自定义的 `user/message` source 要按 `MessageSourceMap` 做声明合并（至少 `orchestrator:review`、`orchestrator:friction`）；`source.kind` 必须是非空字符串。项目只看自己这些 kind，不把其他插件的 source 当 latch。
+
+不使用 `tools/pre-execute` 的启发式读写拦截；不联动 plan mode；不拦截或改写用户消息；不创建子代理。编排只作用于启用它的那一个顶层的 agent/session，不向子代理继承。
+
+DSH 自带的实验性 `dsh-experimental-auto-review` 名字相近但不是这个东西：它是每个工具调用前的权限审查（决定 allow/deny），用**当前 agent 的 provider/model**；本方案是 Planner/Executor 的协作协议。两者不冲突也不复用，但同时开启时，权限审查会随角色切换模型，其额外 token 开销也会随交接次数增加；状态/说明里要提醒这一点。
+
+## 10. 第一版明确不做
+
+- 不做独立 agent preset 的整套替换，不复制 Antigravity prompt，不重做 6 个现有工具。
+- 不做多 worker / Swarm / 并行 / 队列；两个角色串行，共用一个上下文。
+- 不做硬性只读隔离、工具写操作黑名单或“计划模式强制只读”。DSH 自己也把 plan mode 当软指导；第一版沿用这一哲学。要真正限制工具，应使用 DSH 的 permission/sandbox 机制，而不是猜工具名。
+- 不自动给模型排序、测速、选最便宜的模型，不读取账单。
+- 不做独立的复评模型或额外咨询请求；复核由 Planner 正常完成。
+- 不做自己的压缩器、阈值或摘要算法；不重写历史消息。
+- 不做聊天内阶段时间线、独立设置页或可视化状态面板；GUI 只做模型选择器里的模式入口和配置 pane。
+- 不改 `/model` 文本弹窗，也不把“双模型编排”伪装成内置 provider/model 选项。
+- 不做 Advisor 模式。想加时，可以再做一个“主模型不变、按需调用顾问”的独立轻量工具/请求，和本方案共享模型验证等代码即可。
+
+## 11. 验证、实现顺序与验收
+
+`AUDIT-20261219.md` 的源码核对已结案以下疑点，不再列为待验证：`agent.model.select` / `inject` / `turn-stopping + steer` 的时点；`tools/result` 同步且早于下一步读取；压缩后的 runtime-context 重发；bash 非零退出不以 error 标记；两个 Client slot 与 `agent-team` 的存在。下面只剩需要集成或真实模型的验证：
+
+1. **B1 压缩门路径**：两条路由的 `contextWindow` 都存在；超过目标阈值时，handoff 换模型后的 preStep 能触发正常摘要；构造无法压缩的情形，确认 `MODEL_SWITCH_COMPACTION_FAILED` 使编排 halted、pending 回退且不重复撞门。
+2. **G1 复核 latch**：Executor 停下 → 自动复核 → Planner 通过 → 再次 `turn-stopping` 不再 steer；若 Planner 再次 handoff，Executor 下一次停下仍可复核。用 mock loop 验，不调用真实模型。
+3. **projection 一致性**：重启、fork、压缩后，pending/lastUsed split、activePlan、latch、halted 都与全量重放一致。覆盖 `command/*`、`model/selection`、`request/header`、`tool/*`、`turn/start`、`turn/end` 与插件 `user/message`。
+4. **GUI**：两个 slot 在真实页面中各出现一次、与 `agent-team` 并存；模型/effort 列表来自当前目录；提交后 projection 与下一步模型更新；失败保留 pane；Escape 和焦点返回正确。
+5. **模式坍缩与 skip_review 行为评测**：需要真实模型样本，另行取得用户同意。指标见下。
+
+实现顺序：
+
+1. **M1 — 手动编排**：bundle 骨架、projection、全局 `/orchestrator` 命令、Planner/Executor 提示词、两个工具、显式 handoff/replan、B1 校验与 halted 恢复、`turn/start` live 兜底。此阶段不自动复核、不检测工具故障。
+2. **M2 — 自动闭环**：自动复核（latch + `turn-stopping` + `steer`）、硬故障兜底（`tools/result` 同步触发 + durable latch）、每回合上限、skip_review。
+3. **M3 — GUI**：Client 模块与可加载产物、模型选择器根入口与 240px pane、模型与 effort 的双角色选择、通过命令通道提交并读取 projection。
+4. **M4 — 打包与验收**：bundle 元数据、图标、locale、README、mock 驱动的自动化测试；经用户同意后再安装进 profile。真实模型的付费小样本对比另经用户同意。
+
+验证分两层，避免把提示词遵从写成不可能失败的单测：
+
+- **确定性状态机测试（mock，不花钱）**：开关、两角色切换、错误角色不换模型、并行 batch 的多次错误只交回一次、review latch 不重复、超上限拒绝、skip_review、手动改模型后 suspended 不抢回、halted 恢复、fork/重启/压缩后状态一致。
+- **行为评测（真实模型，需用户同意）**：记录 Planner 在任何 handoff 前直接动用写工具的比例、没有 handoff 就自行完成的比例（模式坍缩率）、`skip_review` 使用率，并用相同任务与单模型对照。这是软约束下最可能失败的地方；A1 要求覆盖它是对的，但“Planner 绝不先写工具”只能在真实样本中度量，不是确定性断言。
+
+## 12. 已决议的设计选择
+
+以下按“优先兼容上限、保留能力、用观测代替猜测”定案，不再作为待拍问题：
+
+1. **接入形态**：Host + Client 插件挂在现有 preset 上，不另起 preset。依据：agent 作用域注册有原生支持，第三方 Client bundle 已在本机加载过。另起 preset 会替换用户的提示词、工具和权限格式。
+2. **角色简化**：Planner 兼复核，不单设 reviewing。但必须带 G1 的 durable latch；否则会成无界循环。
+3. **默认值**：`autoReview` 默认开；`skip_review` 由 Planner 对机械小改动显式跳过；Planner 只读仅软约束。模式坍缩用第 11 节的行为评测观测，不靠默认关复核回避。
+4. **GUI 范围**：两个公开 slot + 命令通道，接受 Chat 里的 `/orchestrator` 命令回执；不改 `/model` 文本弹窗。
+
+仍需用户明确授权的只有真正产生外部影响的动作：安装进 profile、运行真实模型的付费评测。设计本身不再回抛选择题。
+
+## 13. 对 AUDIT-20261219 的处置
+
+| 审计项 | 本版处置 |
+|---|---|
+| B1 换模型压缩门 | 采纳；新增 §5.1 的 `resolveModelInfo` 校验、窗口选型提示、`MODEL_SWITCH_COMPACTION_FAILED` → halted/回退、摘要成本与验证。 |
+| B2 摩擦与日志矛盾 | 采纳问题、缩小第一版主张：只做 DSH error 的“硬故障兜底”，不再称能覆盖测试失败；非零退出的 durable 化列为以后，不在 v1 静默实现。 |
+| G1 复核 latch | 采纳；写明触发合取条件、durable `user/message` latch、内存防重和清零时点。 |
+| G2 projection 副作用 | 修正；`apply` 只做纯 fold；`turn/start` 换模型移到 live `session/event` 监听。 |
+| G3 重新 on | 新增 §5.2：清计划/预算/latch，下一步 Planner 接手；不取消已开始的 step。 |
+| G4 pending vs lastUsed | 明确 nextRole / lastRole 各自用途，并要求可为 `undefined`。 |
+| G5 原生换模型通知 / effort-only | 已写入提示词与缓存节；允许同模型不同 effort 并在 GUI 标注。 |
+| G6 工具可见性 | 选定 `agent.ctx.tools.register()` + dispose；记入 DSH 自动 tool-addition/removal 消息的副作用。 |
+| G7 命令与 projection 约束 | 已补：全局命令、handler 拒绝非根、`recordInput` 保持 true、定义完整 projection 与 `SessionProjectionMap` 声明。 |
+| G8 并行工具与时序 | 已补：同步 `tools/result` 计数、内存/日志双 latch、同批只交回一次、不假设日志因果顺序。 |
+| F1–F5 | 已修正：压缩机制描述、快照累积成本、时序疑点结案、`auto-review` 交互、GUI slot 契约用词与模型座隐藏。 |
+| C1/C2、A1 | 已写入：M3 的 Client 模块真实工作量、每回合成本换算、模式坍缩与 skip_review 行为评测。 |
+| U1 | 外部前提，不影响接法；不据此做承诺。 |
+
+审计里 G1 的“现状必然无限循环”需要加一句限定：按 `lastRole === executor` 门控的实现其实不会在 Planner 复核后重复触发；但上一版没有把触发条件和 latch 写死，存在实现误读空间。本版把条件、持久 latch 和验收都补齐，避免靠实现者自觉。
+
+## 附：术语
+
+- **turn（回合）**：一条用户消息到最终答复之间。`agent/turn-stopping` 在回合将要关闭前触发。
+- **step（步）**：一次模型调用及其工具往返。模型选择在每一步准备时固定；换模型影响下一步，不会打断当前步。
+- **handoff / 交接**：Planner 写完计划交给 Executor。
+- **replan / 交回**：Executor 因触发条件或失败把工作交回 Planner 修改计划。
+- **route（路由）**：DSH 的完整模型选择：provider + model +（可选）reasoning effort。
+- **pending / lastUsed / next**：`model/selection` 选中的待用模型 / 最近一次请求实际用的模型 / GUI 的 `next = pending ?? lastUsed`。
+- **suspended / halted**：用户手动切到两条路由之外而暂停 / 换模型压缩失败后的编排暂停；都不是独立 phase。
