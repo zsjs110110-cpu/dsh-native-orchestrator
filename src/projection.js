@@ -12,7 +12,7 @@ import {
 import { normalizeHandoffArgs } from './tool-args.js'
 
 export const PROJECTION_KEY = 'orchestrator'
-export const STATE_VERSION = 2
+export const STATE_VERSION = 3
 
 const routeSchema = z.union([
   z.null(),
@@ -29,6 +29,10 @@ const activePlanSchema = z.union([
     plan: z.string().min(1),
     replanTriggers: z.array(z.string()),
     skipReview: z.boolean(),
+    // The compaction counter when this plan was accepted. A plan is echoed in
+    // runtime context only after a later compaction may have removed the
+    // orchestrator_handoff call from model history.
+    epoch: z.number().int().nonnegative(),
   }),
 ])
 
@@ -63,6 +67,7 @@ const stateSchema = z.object({
   lastUsed: routeSchema,
   pendingCommand: pendingCommandSchema,
   pendingCalls: z.array(pendingCallSchema),
+  compactionEpoch: z.number().int().nonnegative(),
 })
 
 const roleSchema = z.union([z.literal('planner'), z.literal('executor'), z.null()])
@@ -101,6 +106,7 @@ export function initialOrchestratorState() {
     lastUsed: null,
     pendingCommand: null,
     pendingCalls: [],
+    compactionEpoch: 0,
   }
 }
 
@@ -304,6 +310,7 @@ export function applyOrchestratorEvent(state, event) {
             plan: call.plan,
             replanTriggers: call.replanTriggers ?? [],
             skipReview: call.skipReview === true,
+            epoch: state.compactionEpoch,
           },
           handoffCount: state.handoffCount + 1,
           consecutiveErrorResults: 0,
@@ -325,6 +332,14 @@ export function applyOrchestratorEvent(state, event) {
       }
       return state
     }
+
+    // A successful compaction summary or prune may replace the
+    // orchestrator_handoff call (the only normal home of the active plan) in
+    // model history. Advance the epoch so the next context snapshot restores
+    // the full plan and its replan triggers.
+    case 'compaction/summary':
+    case 'compaction/prune':
+      return { ...state, compactionEpoch: state.compactionEpoch + 1 }
 
     case 'turn/start':
       return {

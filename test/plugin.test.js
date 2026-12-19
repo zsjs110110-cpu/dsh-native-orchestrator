@@ -199,6 +199,32 @@ test('handoff and replan are guarded by role and handoff result records the plan
   assert.deepEqual(h.warnings(), [])
 })
 
+test('runtime context references the handoff call until compaction restores the full plan', async () => {
+  const { h, root } = await boot()
+  await enable(h, root)
+  h.requestHeader(root)
+
+  const run = await h.runTool(root, TOOL_HANDOFF, {
+    plan: '1. SECRET-PLAN-PAYLOAD. 2. Verify the parser output.',
+    replan_triggers: ['SECRET-TRIGGER: parser output differs'],
+  })
+  assert.equal(run.ok, true, run.error?.message)
+  let context = contextOf(root)
+  assert.match(context, /active_plan: see the latest successful orchestrator_handoff call \(full text not repeated\)/)
+  assert.equal(context.includes('SECRET-PLAN-PAYLOAD'), false)
+  assert.equal(context.includes('SECRET-TRIGGER'), false)
+  assert.equal(context.includes('skip_review:'), false)
+
+  h.append(root, 'compaction/summary', {})
+  context = contextOf(root)
+  assert.match(context, /active_plan:\n1\. SECRET-PLAN-PAYLOAD\./)
+  assert.match(context, /replan_triggers:\n- SECRET-TRIGGER: parser output differs/)
+  assert.match(context, /skip_review: no/)
+  assert.equal(h.state(root).compactionEpoch, 1)
+  assert.equal(h.state(root).activePlan.epoch, 0)
+  assert.deepEqual(h.warnings(), [])
+})
+
 test('automatic review steers one latched Planner turn after each executor handoff', async () => {
   const { h, root } = await boot()
   await enable(h, root)

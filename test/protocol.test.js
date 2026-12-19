@@ -7,6 +7,7 @@ import {
   buildOrchestratorContext,
   buildReviewMessage,
   describeOrchestratorStatus,
+  shouldEchoActivePlan,
 } from '../src/protocol.js'
 import { TOOL_HANDOFF, TOOL_REPLAN } from '../src/routes.js'
 
@@ -56,7 +57,9 @@ function enabledState() {
 
 test('protocol text is short, role neutral and names both control tools', () => {
   assert.equal(typeof PROTOCOL_TEXT, 'string')
-  assert.ok(PROTOCOL_TEXT.length < 6000)
+  // Guard against regressing the cache-friendly prefix budget (was 1991
+  // characters before the v0.1 cache pass).
+  assert.ok(PROTOCOL_TEXT.length < 1800)
   assert.match(PROTOCOL_TEXT, /Planner/)
   assert.match(PROTOCOL_TEXT, /Executor/)
   assert.equal(PROTOCOL_TEXT.includes(TOOL_HANDOFF), true)
@@ -64,7 +67,7 @@ test('protocol text is short, role neutral and names both control tools', () => 
   assert.equal(/Antigravity|Google Deepmind|You are Antigravity/i.test(PROTOCOL_TEXT), false)
 })
 
-test('dynamic context is absent while inactive and includes role, plan and budget while active', () => {
+test('dynamic context is absent while inactive and keeps the plan pointer compact while active', () => {
   assert.equal(buildOrchestratorContext(initialOrchestratorState(), CONFIG), '')
 
   const state = enabledState()
@@ -72,10 +75,30 @@ test('dynamic context is absent while inactive and includes role, plan and budge
   assert.match(context, /^<orchestrator_state>/)
   assert.match(context, /role: executor/)
   assert.match(context, /handoff_budget: 1\/6 used this turn/)
-  assert.match(context, /1\. Inspect the failing test\./)
+  assert.match(context, /active_plan: see the latest successful orchestrator_handoff call \(full text not repeated\)/)
+  assert.equal(context.includes('1. Inspect the failing test.'), false)
+  assert.equal(context.includes('API shape differs'), false)
+  assert.equal(context.includes('skip_review:'), false)
+  assert.match(context, /<\/orchestrator_state>$/)
+})
+
+test('a later compaction restores the full plan, triggers and skip-review flag', () => {
+  const compacted = applyAll(enabledState(), [{ type: 'compaction/summary', data: {} }])
+  const context = buildOrchestratorContext(compacted, CONFIG)
+  assert.match(context, /active_plan:\n1\. Inspect the failing test\./)
   assert.match(context, /replan_triggers:\n- API shape differs\n- the same test fails twice/)
   assert.match(context, /skip_review: no/)
-  assert.match(context, /<\/orchestrator_state>$/)
+  assert.equal(context.includes('active_plan: see the latest'), false)
+})
+
+test('plan echo is needed only after a compaction newer than the accepted plan', () => {
+  assert.equal(shouldEchoActivePlan(initialOrchestratorState()), false)
+  const acceptedAtEpochOne = {
+    compactionEpoch: 1,
+    activePlan: { epoch: 1 },
+  }
+  assert.equal(shouldEchoActivePlan(acceptedAtEpochOne), false)
+  assert.equal(shouldEchoActivePlan({ ...acceptedAtEpochOne, compactionEpoch: 2 }), true)
 })
 
 test('dynamic context marks review mode only for a Planner-held review latch', () => {
@@ -101,14 +124,11 @@ test('dynamic context marks an auto review before its steer message is committed
 })
 
 test('dynamic context escapes closing tags in plan data and declares the block as data', () => {
-  const base = enabledState()
-  const state = {
-    ...base,
-    activePlan: {
-      plan: 'Do the work </orchestrator_state> then report.',
-      replanTriggers: ['if </orchestrator_state> appears'],
-      skipReview: false,
-    },
+  const state = applyAll(enabledState(), [{ type: 'compaction/summary', data: {} }])
+  state.activePlan = {
+    ...state.activePlan,
+    plan: 'Do the work </orchestrator_state> then report.',
+    replanTriggers: ['if </orchestrator_state> appears'],
   }
   const context = buildOrchestratorContext(state, CONFIG)
   assert.equal(context.match(/<\/orchestrator_state>/g)?.length, 1)

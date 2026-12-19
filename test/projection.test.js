@@ -116,7 +116,8 @@ test('initial state is off, empty and safe to expose', () => {
   })
   assert.deepEqual(projection.wire.viewSchema.parse(viewOf(state)), viewOf(state))
   assert.deepEqual(projection.stateSchema.parse(state), state)
-  assert.equal(STATE_VERSION, 2)
+  assert.equal(STATE_VERSION, 3)
+  assert.equal(state.compactionEpoch, 0)
   assert.deepEqual(projection.init({}, 3), initialOrchestratorState())
 })
 
@@ -256,6 +257,7 @@ test('successful handoff stores the active plan and moves the next role to Execu
     plan: 'Do the work.',
     replanTriggers: ['API differs', 'two failures'],
     skipReview: false,
+    epoch: 0,
   })
   assert.equal(state.handoffCount, 1)
   assert.equal(state.consecutiveErrorResults, 0)
@@ -467,8 +469,37 @@ test('unrelated tool calls and non-orchestrator events return the same state', (
     type: 'tool/call',
     data: { callId: 'x', name: 'read_file', arguments: '{}' },
   }), state)
-  assert.equal(applyOrchestratorEvent(state, { type: 'compaction/summary', data: {} }), state)
   assert.equal(applyOrchestratorEvent(state, { type: 'user/message', data: { source: { kind: 'user' } } }), state)
+})
+
+test('compaction summary and prune advance the epoch without losing the active plan', () => {
+  const state = withHandoff(withPlannerHeader(enabled()), 'h1')
+  const summarized = applyOrchestratorEvent(state, { type: 'compaction/summary', data: {} })
+  assert.notEqual(summarized, state)
+  assert.equal(summarized.compactionEpoch, 1)
+  assert.equal(summarized.activePlan.epoch, 0)
+  assert.equal(summarized.activePlan, state.activePlan)
+  assert.equal(summarized.handoffCount, 1)
+  assert.equal(nextRoleOf(summarized), 'executor')
+
+  const pruned = applyOrchestratorEvent(summarized, { type: 'compaction/prune', data: {} })
+  assert.equal(pruned.compactionEpoch, 2)
+  assert.equal(pruned.activePlan, state.activePlan)
+  assert.equal(pruned.handoffCount, 1)
+
+  let replayed = initialOrchestratorState()
+  for (const event of [
+    commandRun('c1', `on planner=openai/gpt-5@high executor=anthropic/claude-sonnet@medium`),
+    { type: 'model/selection', data: PLANNER },
+    commandDone('c1'),
+    header(PLANNER, { effortInConfig: PLANNER.reasoningEffort }),
+    toolCall('h1', TOOL_HANDOFF, { plan: '1. Read the code. 2. Make the change. 3. Test it.', replan_triggers: ['API differs', 'same test fails twice'] }),
+    { type: 'model/selection', data: EXECUTOR },
+    toolResult('h1'),
+    { type: 'compaction/summary', data: {} },
+    { type: 'compaction/prune', data: {} },
+  ]) replayed = applyOrchestratorEvent(replayed, event)
+  assert.deepEqual(replayed, pruned)
 })
 
 test('an invalid handoff call is tracked until its failed result without publishing a plan', () => {
@@ -523,7 +554,6 @@ test('incremental folding, full replay, fork-prefix replay and noisy replay agre
 
   const replayedPrefix = applyAll(initialOrchestratorState(), prefix)
   const noisy = applyAll(replayedPrefix, [
-    { type: 'compaction/summary', data: { summary: 'compressed history' } },
     ...suffix,
     { type: 'notice', data: {} },
   ])

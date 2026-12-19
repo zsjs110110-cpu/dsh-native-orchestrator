@@ -125,25 +125,25 @@ export async function apply(ctx, rawConfig) {
     const handoff = {
       name: TOOL_HANDOFF,
       description: [
-        'Planner only. Record the active plan and hand the next model step to Executor.',
-        'Use this only when the user request needs work carried out; for a question or a final review answer, answer directly.',
-        'The plan should state the goal, constraints, concrete steps and verification. Keep it short and executable.',
+        'Planner only. Record a compact executable plan (goal, constraints, steps, verification) and hand the next step to Executor.',
+        'Use only for work that needs workspace changes; questions and final reviews answer directly.',
+        'Set skip_review only for low-risk, fully specified mechanical edits with an obvious check.',
       ].join(' '),
       parameters: {
         type: 'object',
         properties: {
           plan: {
             type: 'string',
-            description: 'Executable plan for Executor: goal, constraints, steps and verification. Be concise.',
+            description: 'Short executable plan: goal, constraints, steps, verification. No code blocks, logs or file dumps.',
           },
           replan_triggers: {
             type: 'array',
             items: { type: 'string' },
-            description: 'Concrete conditions that should stop Executor and return control to Planner.',
+            description: 'Concrete conditions that must stop Executor and return control to Planner.',
           },
           skip_review: {
             type: 'boolean',
-            description: 'Skip automatic Planner review after Executor finishes. Use only for low-risk mechanical edits.',
+            description: 'Skip automatic Planner review after Executor finishes. Only for low-risk mechanical edits with an obvious check.',
           },
         },
         required: ['plan'],
@@ -188,20 +188,20 @@ export async function apply(ctx, rawConfig) {
     const replan = {
       name: TOOL_REPLAN,
       description: [
-        'Executor only. Stop the current execution and return control to Planner for replanning.',
-        'Call this when a replan trigger occurs, an assumption breaks, or the planned steps are not viable.',
-        'Explain the reason and summarize what was done, what failed, the evidence, and the current workspace state.',
+        'Executor only. Stop and return control to Planner for replanning.',
+        'Call when a replan trigger occurs, an assumption fails, or the planned steps are no longer viable.',
+        'Give a concise reason and summarize the work done, failures, evidence, and current workspace state.',
       ].join(' '),
       parameters: {
         type: 'object',
         properties: {
           reason: {
             type: 'string',
-            description: 'Short explanation of why planning must be redone.',
+            description: 'Why planning must be redone.',
           },
           summary: {
             type: 'string',
-            description: 'What was done, what failed, evidence, and current files/commands state.',
+            description: 'Work done, failures, evidence, and current workspace state.',
           },
         },
         required: ['reason', 'summary'],
