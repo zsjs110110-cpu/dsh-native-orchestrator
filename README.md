@@ -2,7 +2,7 @@
 
 DeepSeek Harness（DSH）的双模型 Planner / Executor 编排插件。它在**同一个会话、同一份对话**里按角色切换模型，而不是把任务交给子代理；不依赖 Antigravity，也不止于搬运其他插件的提示词。
 
-> 状态：`feat/cache-optimization` 分支已通过 76 项单元 / 集成 / DOM 交互测试与客户端构建，**尚未部署**。已部署在 Desktop profile 并完成真机验收（结论 **PASS**，见 [ACCEPTANCE-20261219.md](ACCEPTANCE-20261219.md)）的是 `main` 的 `82dd39f`（验收代码 `8822afc`，72 项测试）；真机验收脚本见 [TEST-PLAN.md](TEST-PLAN.md)。
+> 状态：当前 `main`（`391a6a3`，含缓存优化）通过 76 项单元 / 集成 / DOM 交互测试与客户端构建。此前 `82dd39f`（验收代码 `8822afc`，72 项测试）已在 Desktop profile 完成真机验收（结论 **PASS**，见 [ACCEPTANCE-20261219.md](ACCEPTANCE-20261219.md)）；真机验收脚本见 [TEST-PLAN.md](TEST-PLAN.md)。缓存优化部分合入后尚未在真实模型上复测，本次也没有额外重载或重启 DSH。
 
 ## 它能做什么
 
@@ -69,12 +69,12 @@ DeepSeek Harness（DSH）的双模型 Planner / Executor 编排插件。它在**
 - **状态存储**：可重放的编排状态由 `orchestrator` session projection 从既有会话事件（`command/*`、`model/selection`、`request/header`、`tool/call`、`tool/result`、`user/message`、`turn/*`）折叠得到；不新增 session 事件类型，服务重启后可从日志重建。只有两个“已排队/已注入但尚未落账”的窗口标记留在进程内：`reviewPending`（自动复核 steer 已排队）和 `frictionLatched`（摩擦注入的防重）；消息落账后分别由 projection 的 `reviewLatch` / `frictionLatch` 接续。重启丢失未落账动作本身，不会改动 projection 状态。
 - **清理**：插件卸载或 agent 销毁时注销提示词贡献、事件监听器和两个控制工具；不修改用户模型选择。
 
-### 缓存友好性（`feat/cache-optimization`，未部署）
+### 缓存友好性（已合入 `main`，尚未真机复测）
 
 - DSH 的 `RuntimeContextProjection` 只在上下文内容变化时追加一次 runtime-context 快照。角色的切换仍需要快照，但计划全文不再每份复制：在最近一次成功 `orchestrator_handoff` 之后若未发生压缩，`<orchestrator_state>` 只保留 `active_plan` 指针（最新成功 handoff 调用的参数就是完整计划与 `replan_triggers`）。DSH 发生 `compaction/summary` 或 `compaction/prune` 后，`compactionEpoch` 增长，下一份快照自动恢复完整计划、触发条件和 `skip_review`。
 - `orchestrator` projection 升到 `stateVersion: 3`，增加 `compactionEpoch` 与 `activePlan.epoch`。升级后旧检查点失效，会从会话日志重算；未压缩的会话不会因此丢计划，计划仍在 handoff 调用参数中。
 - 协议文本从 1991 字符缩到 1667 字符，两个控制工具的描述与参数说明同步收紧；Planner 指引更明确：只对低风险、完全确定、有客观检查的机械改动设置 `skip_review: true`，高级或不确定的工作保持复核。默认 `autoReview: true` 未改。
-- 对原验收会话日志的离线重放（该日志没有 compaction 事件）：6 份 runtime-context 中的 `<orchestrator_state>` 状态块合计从 3445 → 959 字符（−72.2%）；4 份带计划快照从 817/816/790/804 字符降到 182/181/182/196 字符。这是状态块字符数，不含 DSH 其它上下文，不是 token 计费或 provider 缓存命中率；本分支未在真实模型上重跑。
+- 对原验收会话日志的离线重放（该日志没有 compaction 事件）：6 份 runtime-context 中的 `<orchestrator_state>` 状态块合计从 3445 → 959 字符（−72.2%）；4 份带计划快照从 817/816/790/804 字符降到 182/181/182/196 字符。这是状态块字符数，不含 DSH 其它上下文，不是 token 计费或 provider 缓存命中率；缓存优化合入后尚未在真实模型上重跑。
 - 以上优化不能使不同 provider/model 共享 KV cache：每次真正换模型仍需重新预填充。想进一步省钱，应优先使用能力合适的同模型不同 effort（是否共享缓存取决于 provider），让 Planner 对确有把握的低风险机械改动设置 `skip_review`，或在能接受少一次复核时把包内配置的 `autoReview` 设为 `false`。
 
 ## 配置
@@ -101,7 +101,7 @@ frictionThreshold: 2
 - 目录刷新对 DSH 0.3.0-rc.4 的 `modelDirectories.catalog.refresh()` 是私有字段耦合：当前版本可用，未来 DSH 若改动会退回只刷新插件面板的路径，原生模型菜单不会同步。
 - 第一版**没有**接入 DSH 的 plan mode，也没有做聊天内时间线、独立设置页或图形化状态面板；GUI 只有模型菜单中的入口与配置 pane。
 - 本插件不发起任何自己的模型 API 请求，但有复核/交接时会正常触发 DSH 的模型步骤；所选模型由 DSH 现有适配器提供，数据去向与费用遵循你的 DSH 配置。
-- `main` 的 `82dd39f`（验收代码 `8822afc`）已在真实 DSH 0.3.0-rc.4 页面与真实模型上完成一次真机验收（Planner → Executor → replan → Executor → 自动复核；`reviewing: yes`、`handoff_budget 2/6` 和 `SUM=10` 输出均有事件证据）。摩擦回退、压缩失败恢复、交接预算耗尽与重启 / fork 重放等异常路径仍由模拟 Host 测试覆盖；jsdom 与无浏览器渲染不替代真实 DSH 运行时验证，正式长期使用前仍建议在低风险会话中试跑。`feat/cache-optimization` 分支的缓存改动仅经模拟 Host、单元测试与日志离线重放，**尚未部署或在真实模型上复测**。
+- 此前的 `main` 提交 `82dd39f`（验收代码 `8822afc`）已在真实 DSH 0.3.0-rc.4 页面与真实模型上完成一次真机验收（Planner → Executor → replan → Executor → 自动复核；`reviewing: yes`、`handoff_budget 2/6` 和 `SUM=10` 输出均有事件证据）。摩擦回退、压缩失败恢复、交接预算耗尽与重启 / fork 重放等异常路径仍由模拟 Host 测试覆盖；jsdom 与无浏览器渲染不替代真实 DSH 运行时验证，正式长期使用前仍建议在低风险会话中试跑。合入 `main` 的缓存改动仅经模拟 Host、单元测试与日志离线重放，**尚未在真实模型上复测**。
 
 ## 开发与验证
 
