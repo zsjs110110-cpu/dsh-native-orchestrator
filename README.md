@@ -2,7 +2,7 @@
 
 DeepSeek Harness（DSH）的双模型 Planner / Executor 编排插件。它在**同一个会话、同一份对话**里按角色切换模型，而不是把任务交给子代理；不依赖 Antigravity，也不止于搬运其他插件的提示词。
 
-> 状态：v0.1.0 已实现并通过 72 项单元 / 集成 / DOM 交互测试与客户端构建。**尚未安装到本机 DSH profile，也没有进行真实模型调用或页面内视觉验证**；安装与真实会话验证需要你另行确认。
+> 状态：v0.1.0 已实现并通过 72 项单元 / 集成 / DOM 交互测试与客户端构建。2026-12-19 已按用户要求在 Desktop profile 部署；真机验收脚本见 [TEST-PLAN.md](TEST-PLAN.md)。**尚未记录真实模型调用或真实页面/键盘验证结果**；在完成真机验收前，不将安装成功等同于功能已验证。
 
 ## 它能做什么
 
@@ -111,7 +111,8 @@ npm run check     # build + test
 - `src/plugin.js`：Host 入口、命令、动态工具、live 事件桥接。
 - `src/projection.js`：`orchestrator` projection 的状态与视图。
 - `src/client/`：模型菜单入口、配置 pane、语言与样式。
-- `DESIGN.md`、`AUDIT-20261219.md`：设计草案与独立审计记录。
+- `DESIGN.md`、`AUDIT-20261219.md`、`AUDIT-IMPLEMENTATION-20261219.md`：设计草案与两轮审计记录。
+- `TEST-PLAN.md`：给已开启编排模式的真机测试会话使用的验收脚本。
 
 ## License
 
