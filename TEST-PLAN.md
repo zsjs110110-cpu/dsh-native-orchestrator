@@ -1,6 +1,6 @@
 # 双模型编排真机验收测试（给测试会话）
 
-- 被测版本：`dsh-native-orchestrator@0.1.0`，代码提交 `08209f5`
+- 被测版本：`dsh-native-orchestrator@0.1.0`，代码提交 `8822afc`（含 Client 端 `remote.commands` / `remote.models` 注入修复）
 - 运行环境：DSH 0.3.0-rc.4，Desktop profile
 - 部署状态：已通过 `plugin_manager install_bundle` 安装到 `desktop` profile（`application: applied`）
 - 文档版本：2026-12-19 / v1.0
