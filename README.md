@@ -2,7 +2,7 @@
 
 DeepSeek Harness（DSH）的双模型 Planner / Executor 编排插件。它在**同一个会话、同一份对话**里按角色切换模型，而不是把任务交给子代理；不依赖 Antigravity，也不止于搬运其他插件的提示词。
 
-> 状态：v0.1.0 已实现并通过 72 项单元 / 集成 / DOM 交互测试与客户端构建。2026-12-19 已按用户要求在 Desktop profile 部署；真机验收脚本见 [TEST-PLAN.md](TEST-PLAN.md)。**尚未记录真实模型调用或真实页面/键盘验证结果**；在完成真机验收前，不将安装成功等同于功能已验证。
+> 状态：v0.1.0 已实现并通过 72 项单元 / 集成 / DOM 交互测试与客户端构建。2026-12-19 已按用户要求在 Desktop profile 部署，并完成一次真机验收（结论 **PASS**，见 [ACCEPTANCE-20261219.md](ACCEPTANCE-20261219.md)）；真机验收脚本见 [TEST-PLAN.md](TEST-PLAN.md)。
 
 ## 它能做什么
 
@@ -93,7 +93,7 @@ frictionThreshold: 2
 - 目录刷新对 DSH 0.3.0-rc.4 的 `modelDirectories.catalog.refresh()` 是私有字段耦合：当前版本可用，未来 DSH 若改动会退回只刷新插件面板的路径，原生模型菜单不会同步。
 - 第一版**没有**接入 DSH 的 plan mode，也没有做聊天内时间线、独立设置页或图形化状态面板；GUI 只有模型菜单中的入口与配置 pane。
 - 本插件不发起任何自己的模型 API 请求，但有复核/交接时会正常触发 DSH 的模型步骤；所选模型由 DSH 现有适配器提供，数据去向与费用遵循你的 DSH 配置。
-- 尚未在真实 DSH 页面或真实模型上验证；自动复核、摩擦回退与压缩失败恢复由模拟 Host 的事件顺序测试覆盖，pane 的草稿初始化、外部路由同步、刷新竞态、焦点与键盘行为由 jsdom 交互测试覆盖。jsdom 和无浏览器渲染都不替代真实 DSH 运行时验证。请在启用前先在低风险会话中人工走一遍流程。
+- 已在真实 DSH 0.3.0-rc.4 页面与真实模型上完成一次真机验收（Planner → Executor → replan → Executor → 自动复核；`reviewing: yes`、`handoff_budget 2/6` 和 `SUM=10` 输出均有事件证据）。摩擦回退、压缩失败恢复、交接预算耗尽与重启 / fork 重放等异常路径仍由模拟 Host 测试覆盖；jsdom 与无浏览器渲染不替代真实 DSH 运行时验证，正式长期使用前仍建议在低风险会话中试跑。
 
 ## 开发与验证
 
@@ -104,7 +104,7 @@ npm test          # node:test；72 项
 npm run check     # build + test
 ```
 
-测试包括 bundle manifest / locale / icon、打包后的 Client 模块注册、路由与参数校验、projection 折叠与重放、协议文本、客户端工具函数，以及 `test/fake-dsh.js` 模拟 DSH Host 事件顺序后对插件装配、工具可见性、角色守卫、复核 latch、摩擦回退、turn 重置、压缩失败回滚和卸载清理的集成检查。`test/pane-dom.test.js` 使用 jsdom 挂载真实打包后的 Client，覆盖草稿初始化/跟随、提交流程、暂停状态、目录刷新竞态、初始错误恢复、Tab/Escape 与迟到焦点。模拟 Host 与 jsdom 不替代真实 DSH 运行时验证。
+测试包括 bundle manifest / locale / icon、打包后的 Client 模块注册、路由与参数校验、projection 折叠与重放、协议文本、客户端工具函数，以及 `test/fake-dsh.js` 模拟 DSH Host 事件顺序后对插件装配、工具可见性、角色守卫、复核 latch、摩擦回退、turn 重置、压缩失败回滚和卸载清理的集成检查。`test/pane-dom.test.js` 使用 jsdom 挂载真实打包后的 Client，覆盖草稿初始化/跟随、提交流程、暂停状态、目录刷新竞态、初始错误恢复、Tab/Escape 与迟到焦点。模拟 Host 与 jsdom 不替代真实 DSH 运行时验证；2026-12-19 的真机验收记录见 [ACCEPTANCE-20261219.md](ACCEPTANCE-20261219.md)。
 
 主要文件：
 
@@ -113,6 +113,7 @@ npm run check     # build + test
 - `src/client/`：模型菜单入口、配置 pane、语言与样式。
 - `DESIGN.md`、`AUDIT-20261219.md`、`AUDIT-IMPLEMENTATION-20261219.md`：设计草案与两轮审计记录。
 - `TEST-PLAN.md`：给已开启编排模式的真机测试会话使用的验收脚本。
+- `ACCEPTANCE-20261219.md`：2026-12-19 真机验收记录（被测代码 `8822afc`）。
 
 ## License
 

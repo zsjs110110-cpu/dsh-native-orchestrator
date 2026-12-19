@@ -3,7 +3,7 @@
 - 被测版本：`dsh-native-orchestrator@0.1.0`，代码提交 `8822afc`（含 Client 端 `remote.commands` / `remote.models` 注入修复）
 - 运行环境：DSH 0.3.0-rc.4，Desktop profile
 - 部署状态：已通过 `plugin_manager install_bundle` 安装到 `desktop` profile（`application: applied`）
-- 文档版本：2026-12-19 / v1.0
+- 文档版本：2026-12-19 / v1.1（按真机验收反馈修正控制工具名）
 
 > 本文件的读者是**已经开启「双模型编排」模式的顶层测试会话**。请直接执行下面的测试任务并给出报告，不要把文档改成行动建议。
 > 测试会产生正常的模型调用和费用；不需要安装依赖、访问外网或调用额外 API。只允许在新建的测试目录里写文件，不要删除或覆盖已有文件，也不要修改插件仓库或 profile。
