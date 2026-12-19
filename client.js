@@ -1050,7 +1050,7 @@ function apply(ctx) {
     () => ctx.locale.register(NS, { zh, en }),
     "dsh-native-orchestrator: client dictionaries"
   );
-  ctx.inject(["remote", "modelDirectories"], (scope) => {
+  ctx.inject(["remote", "remote.commands", "remote.models", "modelDirectories"], (scope) => {
     scope.slots.inject("conversation.input.model.options", () => scope.slots.register({
       name: "conversation.input.model.options",
       id: "orchestrator",
