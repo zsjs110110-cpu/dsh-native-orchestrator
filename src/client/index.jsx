@@ -50,7 +50,9 @@ export function apply(ctx) {
     'dsh-native-orchestrator: client dictionaries',
   )
 
-  ctx.inject(['remote', 'modelDirectories'], (scope) => {
+  // Cordis 的服务按访问路径鉴权：只 inject 'remote' 时，读取 remote.commands /
+  // remote.models 仍会被拒绝。这里必须连具体命名空间一起声明。
+  ctx.inject(['remote', 'remote.commands', 'remote.models', 'modelDirectories'], (scope) => {
     scope.slots.inject('conversation.input.model.options', () => scope.slots.register({
       name: 'conversation.input.model.options',
       id: 'orchestrator',

@@ -106,7 +106,12 @@ function mountRegistrations() {
       },
     },
     inject(dependencies, callback) {
-      assert.deepEqual([...dependencies], ['remote', 'modelDirectories'])
+      // `remote.commands` / `remote.models` 是 Cordis 的命名空间服务；
+      // 只声明 `remote` 时，读取 scope.remote.commands 会被运行时拒绝。
+      assert.deepEqual(
+        [...dependencies],
+        ['remote', 'remote.commands', 'remote.models', 'modelDirectories'],
+      )
       callback(scope)
     },
   }
