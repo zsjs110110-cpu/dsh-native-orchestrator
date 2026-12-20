@@ -3,6 +3,9 @@ export const TOOL_HANDOFF = 'orchestrator_handoff'
 export const TOOL_REPLAN = 'orchestrator_replan'
 export const REVIEW_SOURCE = 'orchestrator:review'
 export const FRICTION_SOURCE = 'orchestrator:friction'
+export const CHECKPOINT_SOURCE = 'orchestrator:checkpoint'
+export const PLANNER_READ_ONLY_CODE = 'ORCHESTRATOR_PLANNER_READ_ONLY'
+export const PLANNER_READ_ONLY_ERROR_NAME = 'OrchestratorPlannerReadOnlyError'
 
 export const USAGE = [
   'Usage:',

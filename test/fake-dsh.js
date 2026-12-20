@@ -26,24 +26,37 @@ const DEFAULT_MODELS = {
   'nowindow/model': {},
 }
 
-function addListener(store, event, listener) {
+function addListener(store, event, listener, options = {}) {
   let listeners = store.get(event)
   if (!listeners) {
-    listeners = new Set()
+    listeners = []
     store.set(event, listeners)
   }
-  listeners.add(listener)
+  if (options?.prepend) listeners.unshift(listener)
+  else listeners.push(listener)
   let active = true
   return () => {
     if (!active) return
     active = false
-    listeners.delete(listener)
+    const index = listeners.indexOf(listener)
+    if (index >= 0) listeners.splice(index, 1)
   }
 }
 
 function emit(store, event, ...args) {
   const listeners = [...(store.get(event) ?? [])]
   for (const listener of listeners) listener(...args)
+}
+
+async function runWaterfall(store, event, arg, fallback) {
+  const listeners = [...(store.get(event) ?? [])]
+  let index = 0
+  const next = async () => {
+    if (index >= listeners.length) return fallback()
+    const listener = listeners[index++]
+    return listener(arg, next)
+  }
+  return next()
 }
 
 function makeEffect(effectCleanups) {
@@ -70,6 +83,7 @@ function makeAgentContext() {
   const sections = []
   const contexts = []
   const tools = new Map()
+  const guards = []
 
   const systemPrompt = {
     getSectionOrder(name) {
@@ -108,10 +122,19 @@ function makeAgentContext() {
         return () => { tools.delete(definition.name) }
       })
     },
+    guard(fn) {
+      return effect(() => {
+        guards.push(fn)
+        return () => {
+          const index = guards.indexOf(fn)
+          if (index >= 0) guards.splice(index, 1)
+        }
+      })
+    },
   }
 
-  function on(event, listener) {
-    return effect(() => addListener(bus, event, listener))
+  function on(event, listener, options) {
+    return effect(() => addListener(bus, event, listener, options))
   }
 
   return {
@@ -121,6 +144,7 @@ function makeAgentContext() {
     sections,
     contexts,
     tools,
+    guards,
     ctx: { on, effect, systemPrompt, tools: toolsService },
     disposeAll() {
       for (const dispose of [...effectCleanups].reverse()) dispose()
@@ -290,30 +314,70 @@ export function createHarness(options = {}) {
     return { commandId, result }
   }
 
-  async function runTool(agent, name, args = {}) {
+  async function runTool(agent, name, args = {}, options = {}) {
     const callId = `call-${++callSeq}`
     const argumentsJson = JSON.stringify(args)
     append(agent, 'tool/call', { callId, name, arguments: argumentsJson })
+    const exec = {
+      agent,
+      name,
+      callId,
+      arguments: args,
+      ...(options.parent === undefined ? {} : { parent: options.parent }),
+    }
     const definition = agent._internal.tools.get(name)
     let outcome
-    if (!definition) {
-      outcome = { isError: true, error: { code: 'UNKNOWN_TOOL', message: `unknown tool: ${name}` } }
+
+    const decision = await runWaterfall(
+      agent._internal.bus,
+      'tools/pre-execute',
+      exec,
+      async () => ({ kind: 'allow' }),
+    )
+    if (decision?.kind === 'deny') {
+      const info = decision.info
+      outcome = {
+        isError: true,
+        error: {
+          code: info?.code ?? 'POLICY_DENIED',
+          message: decision.reason,
+          ...(info === undefined ? {} : { info }),
+        },
+      }
     } else {
-      try {
-        const value = await definition.execute(args, {
-          agent,
-          name,
-          callId,
-          arguments: args,
-          signal: new AbortController().signal,
-        })
-        outcome = { isError: false, value }
-      } catch (error) {
-        outcome = { isError: true, error: { code: 'TOOL_FAILED', message: error instanceof Error ? error.message : String(error) } }
+      let guardDenial
+      for (const guard of [...agent._internal.guards]) {
+        const denied = guard(exec)
+        if (denied !== undefined) {
+          guardDenial = typeof denied === 'string' ? { reason: denied } : denied
+          break
+        }
+      }
+      if (guardDenial !== undefined) {
+        const info = guardDenial.info
+        outcome = {
+          isError: true,
+          error: {
+            code: info?.code ?? 'GUARD_DENIED',
+            message: guardDenial.reason,
+            ...(info === undefined ? {} : { info }),
+          },
+        }
+      } else if (!definition) {
+        outcome = { isError: true, error: { code: 'UNKNOWN_TOOL', message: `unknown tool: ${name}` } }
+      } else {
+        try {
+          const value = await definition.execute(args, {
+            ...exec,
+            signal: new AbortController().signal,
+          })
+          outcome = { isError: false, value }
+        } catch (error) {
+          outcome = { isError: true, error: { code: 'TOOL_FAILED', message: error instanceof Error ? error.message : String(error) } }
+        }
       }
     }
 
-    const exec = { agent, name, callId, arguments: args }
     const result = {
       isError: outcome.isError === true,
       ...(outcome.isError
@@ -328,7 +392,13 @@ export function createHarness(options = {}) {
     append(agent, 'tool/result', {
       message: { toolCallId: callId, isError: result.isError === true, content: [] },
       ...(result.isError
-        ? { error: { name: 'ToolError', code: outcome.error.code, reason: outcome.error.message } }
+        ? {
+          error: {
+            name: outcome.error.info?.name ?? 'ToolError',
+            code: outcome.error.info?.code ?? outcome.error.code,
+            reason: outcome.error.message,
+          },
+        }
         : {}),
     })
     return { callId, ok: !outcome.isError, ...outcome }
@@ -356,6 +426,14 @@ export function createHarness(options = {}) {
 
   function startTurn(agent) {
     append(agent, 'turn/start', { turn: ++turnSeq })
+  }
+
+  function endStep(agent) {
+    append(agent, 'step/end', { turn: turnSeq })
+  }
+
+  function claimUserMessage(agent, message = { id: 'u1', role: 'user', content: [{ type: 'text', text: 'stop and adjust' }], source: { kind: 'user' } }) {
+    emit(agent._internal.bus, 'agent/inbox/claimed', { agent, message, turn: turnSeq })
   }
 
   function turnStopping(agent) {
@@ -387,6 +465,8 @@ export function createHarness(options = {}) {
     failTool,
     requestHeader,
     startTurn,
+    endStep,
+    claimUserMessage,
     turnStopping,
     append,
     state,

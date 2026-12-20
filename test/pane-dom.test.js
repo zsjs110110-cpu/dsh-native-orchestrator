@@ -75,6 +75,10 @@ function makeView(overrides = {}) {
     handoffCount: 0,
     maxHandoffsPerTurn: 6,
     autoReview: true,
+    enforcePlannerReadOnly: true,
+    executorStepsSinceHandoff: 0,
+    maxExecutorStepsPerHandoff: 12,
+    returnToPlannerOnUserMessage: true,
     consecutiveErrorResults: 0,
     reviewLatch: false,
     frictionLatch: false,
@@ -509,5 +513,39 @@ test('focus returns to the pane when a late view update disables the button afte
     assert.equal(primaryOf(h.container).disabled, true)
   } finally {
     await h.dispose()
+  }
+})
+
+test('pane displays guard-on notice by default and prompt-only notice when disabled', async () => {
+  const guarded = await createHarness({
+    view: makeView({
+      enabled: true,
+      planner: PLANNER,
+      executor: EXECUTOR,
+      nextRole: 'planner',
+      lastRole: 'planner',
+      enforcePlannerReadOnly: true,
+    }),
+  })
+  try {
+    assert.match(guarded.container.textContent, /Planner read-only guard is on/)
+  } finally {
+    await guarded.dispose()
+  }
+
+  const soft = await createHarness({
+    view: makeView({
+      enabled: true,
+      planner: PLANNER,
+      executor: EXECUTOR,
+      nextRole: 'planner',
+      lastRole: 'planner',
+      enforcePlannerReadOnly: false,
+    }),
+  })
+  try {
+    assert.match(soft.container.textContent, /prompt agreement, not a sandbox/)
+  } finally {
+    await soft.dispose()
   }
 })

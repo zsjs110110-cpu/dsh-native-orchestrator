@@ -52,19 +52,32 @@ test('config defaults apply and invalid config fails', () => {
     autoReview: true,
     maxHandoffsPerTurn: 6,
     frictionThreshold: 2,
+    enforcePlannerReadOnly: true,
+    maxExecutorStepsPerHandoff: 12,
+    returnToPlannerOnUserMessage: true,
   })
   assert.deepEqual(normalizeConfig({
     autoReview: false,
     maxHandoffsPerTurn: 3,
     frictionThreshold: 4,
+    enforcePlannerReadOnly: false,
+    maxExecutorStepsPerHandoff: 0,
+    returnToPlannerOnUserMessage: false,
     futureKey: 'ignored',
   }), {
     autoReview: false,
     maxHandoffsPerTurn: 3,
     frictionThreshold: 4,
+    enforcePlannerReadOnly: false,
+    maxExecutorStepsPerHandoff: 0,
+    returnToPlannerOnUserMessage: false,
   })
   assert.throws(() => normalizeConfig({ autoReview: 'yes' }))
   assert.throws(() => normalizeConfig({ maxHandoffsPerTurn: 0 }))
   assert.throws(() => normalizeConfig({ frictionThreshold: 1.5 }))
+  assert.throws(() => normalizeConfig({ enforcePlannerReadOnly: 'true' }))
+  assert.throws(() => normalizeConfig({ maxExecutorStepsPerHandoff: -1 }))
+  assert.throws(() => normalizeConfig({ maxExecutorStepsPerHandoff: 2.5 }))
+  assert.throws(() => normalizeConfig({ returnToPlannerOnUserMessage: 1 }))
   assert.throws(() => normalizeConfig([]))
 })

@@ -75,6 +75,7 @@ var zh = {
   "pane.suspended": "\u5F53\u524D\u6A21\u578B\u4E0D\u5728\u5DF2\u4FDD\u5B58\u7684\u4E24\u6761\u8DEF\u7531\u4E2D\u3002\u6062\u590D\u540E\u4ECE Planner \u91CD\u65B0\u5F00\u59CB\u3002",
   "pane.halted": "\u5207\u6362\u6A21\u578B\u5931\u8D25\uFF0C\u7F16\u6392\u5DF2\u6682\u505C\uFF1A{message}",
   "pane.catalogPartial": "\u90E8\u5206\u6A21\u578B\u4F9B\u5E94\u5546\u52A0\u8F7D\u5931\u8D25\uFF1B\u53EF\u5237\u65B0\u6A21\u578B\u6216\u6253\u5F00\u6A21\u578B\u9009\u62E9\u67E5\u770B\u8BE6\u60C5\u3002",
+  "pane.guardOn": "Planner \u53EA\u8BFB\u62A4\u680F\u5DF2\u5F00\u542F\uFF1A\u89C4\u5212\u9636\u6BB5\u62E6\u622A\u5199\u6587\u4EF6\u4E0E\u53D8\u66F4\u547D\u4EE4\uFF08\u5E76\u975E\u7CFB\u7EDF\u6C99\u7BB1\uFF09\u3002",
   "pane.promptOnly": "Planner \u4E0D\u76F4\u63A5\u6539\u6587\u4EF6\u53EA\u662F\u63D0\u793A\u8BCD\u7EA6\u5B9A\uFF0C\u4E0D\u662F\u6C99\u7BB1\u3002",
   "action.enable": "\u542F\u7528",
   "action.apply": "\u5E94\u7528",
@@ -127,6 +128,7 @@ var en = {
   "pane.suspended": "The current model is outside the saved routes. Resume to restart from Planner.",
   "pane.halted": "The model switch failed and orchestration is paused: {message}",
   "pane.catalogPartial": "Some model providers failed to load. Refresh the models or open the model picker for details.",
+  "pane.guardOn": "Planner read-only guard is on: file writes and mutating commands are blocked in Planner steps (not an OS sandbox).",
   "pane.promptOnly": "Planner not editing files is a prompt agreement, not a sandbox.",
   "action.enable": "Enable",
   "action.apply": "Apply",
@@ -857,7 +859,7 @@ function PaneBody({
         onClick: turnOff
       },
       pendingAction === "off" ? t("action.working") : t("action.off")
-    )), view.enabled && /* @__PURE__ */ h("p", { className: "dsh-orch-promptOnly" }, t("pane.promptOnly")));
+    )), view.enabled && /* @__PURE__ */ h("p", { className: "dsh-orch-promptOnly" }, view.enforcePlannerReadOnly === false ? t("pane.promptOnly") : t("pane.guardOn")));
   }
   function renderModelPicker(currentPicker) {
     const role = currentPicker.role;

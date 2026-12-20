@@ -10,9 +10,23 @@ import {
   nextRoleOf,
   STATE_VERSION,
 } from '../src/projection.js'
-import { FRICTION_SOURCE, REVIEW_SOURCE, TOOL_HANDOFF, TOOL_REPLAN } from '../src/routes.js'
+import {
+  CHECKPOINT_SOURCE,
+  FRICTION_SOURCE,
+  PLANNER_READ_ONLY_CODE,
+  REVIEW_SOURCE,
+  TOOL_HANDOFF,
+  TOOL_REPLAN,
+} from '../src/routes.js'
 
-const CONFIG = Object.freeze({ autoReview: true, maxHandoffsPerTurn: 6, frictionThreshold: 2 })
+const CONFIG = Object.freeze({
+  autoReview: true,
+  maxHandoffsPerTurn: 6,
+  frictionThreshold: 2,
+  enforcePlannerReadOnly: true,
+  maxExecutorStepsPerHandoff: 12,
+  returnToPlannerOnUserMessage: true,
+})
 const projection = makeOrchestratorProjection(CONFIG)
 const viewOf = projection.wire.view
 
@@ -109,6 +123,10 @@ test('initial state is off, empty and safe to expose', () => {
     handoffCount: 0,
     maxHandoffsPerTurn: 6,
     autoReview: true,
+    enforcePlannerReadOnly: true,
+    executorStepsSinceHandoff: 0,
+    maxExecutorStepsPerHandoff: 12,
+    returnToPlannerOnUserMessage: true,
     consecutiveErrorResults: 0,
     reviewLatch: false,
     frictionLatch: false,
@@ -116,8 +134,10 @@ test('initial state is off, empty and safe to expose', () => {
   })
   assert.deepEqual(projection.wire.viewSchema.parse(viewOf(state)), viewOf(state))
   assert.deepEqual(projection.stateSchema.parse(state), state)
-  assert.equal(STATE_VERSION, 3)
+  assert.equal(STATE_VERSION, 5)
   assert.equal(state.compactionEpoch, 0)
+  assert.equal(state.executorStepsSinceHandoff, 0)
+  assert.equal(state.checkpointLatch, false)
   assert.deepEqual(projection.init({}, 3), initialOrchestratorState())
 })
 
@@ -558,4 +578,65 @@ test('incremental folding, full replay, fork-prefix replay and noisy replay agre
     { type: 'notice', data: {} },
   ])
   assert.deepEqual(noisy, oneShot)
+})
+
+test('executorStepsSinceHandoff counts tool-bearing Executor steps, not request headers', () => {
+  let state = withPlannerHeader(enabled())
+  assert.equal(state.executorStepsSinceHandoff, 0)
+
+  state = withHandoff(state, 'h1')
+  // A header is emitted when a request starts, not once per tool step:
+  // the real DSH loop reuses a header while executing several consecutive
+  // tool steps. Repeated headers alone must not advance the checkpoint.
+  state = applyAll(state, [
+    header(EXECUTOR, { effortInConfig: EXECUTOR.reasoningEffort }),
+    header(EXECUTOR, { effortInConfig: EXECUTOR.reasoningEffort }),
+  ])
+  assert.equal(state.executorStepsSinceHandoff, 0)
+
+  state = applyAll(state, [
+    { type: 'step/start', data: { turn: 1, step: 1 } },
+    toolResult('step-1'),
+    { type: 'step/end', data: { turn: 1, step: 1 } },
+  ])
+  assert.equal(state.executorStepsSinceHandoff, 1)
+  assert.equal(state.executorStepHadToolResult, false)
+
+  // A step with no tool result does not count.
+  state = applyAll(state, [
+    { type: 'step/start', data: { turn: 1, step: 2 } },
+    { type: 'step/end', data: { turn: 1, step: 2 } },
+  ])
+  assert.equal(state.executorStepsSinceHandoff, 1)
+
+  state = applyAll(state, [
+    { type: 'step/start', data: { turn: 1, step: 3 } },
+    toolResult('step-3'),
+    { type: 'step/end', data: { turn: 1, step: 3 } },
+  ])
+  assert.equal(state.executorStepsSinceHandoff, 2)
+
+  state = applyAll(state, [
+    { type: 'user/message', data: { source: { kind: CHECKPOINT_SOURCE } } },
+    { type: 'model/selection', data: PLANNER },
+    header(PLANNER, { effortInConfig: PLANNER.reasoningEffort }),
+  ])
+  assert.equal(state.checkpointLatch, true)
+  assert.equal(state.executorStepsSinceHandoff, 0)
+
+  // Read-only denial errors do not advance the execution failure streak.
+  state = applyAll(state, [
+    {
+      type: 'tool/result',
+      data: {
+        message: { toolCallId: 'guard-1', isError: true, content: [] },
+        error: { name: 'OrchestratorPlannerReadOnlyError', code: PLANNER_READ_ONLY_CODE, reason: 'blocked' },
+      },
+    },
+  ])
+  assert.equal(state.consecutiveErrorResults, 0)
+
+  state = withHandoff(state, 'h2', '2. Revised plan.')
+  assert.equal(state.checkpointLatch, false)
+  assert.equal(state.executorStepsSinceHandoff, 0)
 })

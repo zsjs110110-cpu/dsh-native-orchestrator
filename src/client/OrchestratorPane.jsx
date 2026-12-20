@@ -570,7 +570,11 @@ function PaneBody({
           )}
         </div>
 
-        {view.enabled && <p className="dsh-orch-promptOnly">{t('pane.promptOnly')}</p>}
+        {view.enabled && (
+          <p className="dsh-orch-promptOnly">
+            {view.enforcePlannerReadOnly === false ? t('pane.promptOnly') : t('pane.guardOn')}
+          </p>
+        )}
       </>
     )
   }

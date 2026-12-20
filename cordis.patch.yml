@@ -5,3 +5,6 @@
         autoReview: true
         maxHandoffsPerTurn: 6
         frictionThreshold: 2
+        enforcePlannerReadOnly: true
+        maxExecutorStepsPerHandoff: 12
+        returnToPlannerOnUserMessage: true

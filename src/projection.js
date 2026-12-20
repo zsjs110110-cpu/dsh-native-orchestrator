@@ -1,7 +1,9 @@
 import { z } from 'zod'
 import {
+  CHECKPOINT_SOURCE,
   COMMAND_NAME,
   FRICTION_SOURCE,
+  PLANNER_READ_ONLY_CODE,
   REVIEW_SOURCE,
   TOOL_HANDOFF,
   TOOL_REPLAN,
@@ -12,7 +14,7 @@ import {
 import { normalizeHandoffArgs } from './tool-args.js'
 
 export const PROJECTION_KEY = 'orchestrator'
-export const STATE_VERSION = 3
+export const STATE_VERSION = 5
 
 const routeSchema = z.union([
   z.null(),
@@ -58,9 +60,15 @@ const stateSchema = z.object({
   executor: routeSchema,
   activePlan: activePlanSchema,
   handoffCount: z.number().int().nonnegative(),
+  executorStepsSinceHandoff: z.number().int().nonnegative(),
+  // Scratch bit for the pure fold: set by a tool/result that belongs to an
+  // Executor step, consumed and cleared at that step's end. Never part of the
+  // runtime context (so it does not disturb snapshot de-duplication).
+  executorStepHadToolResult: z.boolean(),
   consecutiveErrorResults: z.number().int().nonnegative(),
   reviewLatch: z.boolean(),
   frictionLatch: z.boolean(),
+  checkpointLatch: z.boolean(),
   halted: z.boolean(),
   haltedMessage: z.string().nullable(),
   pending: routeSchema,
@@ -84,6 +92,10 @@ const viewSchema = z.object({
   handoffCount: z.number().int().nonnegative(),
   maxHandoffsPerTurn: z.number().int().positive(),
   autoReview: z.boolean(),
+  enforcePlannerReadOnly: z.boolean(),
+  executorStepsSinceHandoff: z.number().int().nonnegative(),
+  maxExecutorStepsPerHandoff: z.number().int().nonnegative(),
+  returnToPlannerOnUserMessage: z.boolean(),
   consecutiveErrorResults: z.number().int().nonnegative(),
   reviewLatch: z.boolean(),
   frictionLatch: z.boolean(),
@@ -97,9 +109,12 @@ export function initialOrchestratorState() {
     executor: null,
     activePlan: null,
     handoffCount: 0,
+    executorStepsSinceHandoff: 0,
+    executorStepHadToolResult: false,
     consecutiveErrorResults: 0,
     reviewLatch: false,
     frictionLatch: false,
+    checkpointLatch: false,
     halted: false,
     haltedMessage: null,
     pending: null,
@@ -152,6 +167,11 @@ function isFailedToolResult(data) {
   return data?.message?.isError === true || data?.error != null
 }
 
+function isPlannerReadOnlyDenial(data) {
+  return data?.error?.code === PLANNER_READ_ONLY_CODE
+    || data?.error?.info?.code === PLANNER_READ_ONLY_CODE
+}
+
 /**
  * Pure fold over committed session events. It never reads outside state and
  * never performs a model switch or an injection.
@@ -198,9 +218,12 @@ export function applyOrchestratorEvent(state, event) {
           executor,
           activePlan: null,
           handoffCount: 0,
+          executorStepsSinceHandoff: 0,
+          executorStepHadToolResult: false,
           consecutiveErrorResults: 0,
           reviewLatch: false,
           frictionLatch: false,
+          checkpointLatch: false,
           halted: false,
           haltedMessage: null,
           pendingCalls: [],
@@ -213,9 +236,12 @@ export function applyOrchestratorEvent(state, event) {
           enabled: false,
           activePlan: null,
           handoffCount: 0,
+          executorStepsSinceHandoff: 0,
+          executorStepHadToolResult: false,
           consecutiveErrorResults: 0,
           reviewLatch: false,
           frictionLatch: false,
+          checkpointLatch: false,
           halted: false,
           haltedMessage: null,
           pendingCalls: [],
@@ -250,6 +276,18 @@ export function applyOrchestratorEvent(state, event) {
       let pending = state.pending
       if (pending != null && selectionEquals(pending, observed)) pending = null
       if (pending !== state.pending) next = { ...next, pending }
+      // A real request/header carries no reliable "one step" meaning (the
+      // normal tool loop reuses one header for many steps). It only marks an
+      // actual switch back to Planner, which closes the current checkpoint
+      // window; steps are counted from step/end in the `step/end` case below.
+      if (
+        next.enabled
+        && !next.halted
+        && roleForSelection(next, observed) === 'planner'
+        && next.executorStepsSinceHandoff !== 0
+      ) {
+        next = { ...next, executorStepsSinceHandoff: 0 }
+      }
       return next
     }
 
@@ -295,12 +333,24 @@ export function applyOrchestratorEvent(state, event) {
       }
 
       const call = state.pendingCalls.find(entry => entry.callId === callId)
+      const markExecutorStep = () => {
+        if (lastRoleOf(state) !== 'executor' || next.executorStepHadToolResult) return
+        next = { ...next, executorStepHadToolResult: true }
+      }
+
       if (isFailedToolResult(data)) {
-        if (call?.name === TOOL_HANDOFF || call?.name === TOOL_REPLAN) {
-          // 控制工具被拒（例如角色不符）是协议误用，不是执行工具失败。
+        if (
+          call?.name === TOOL_HANDOFF
+          || call?.name === TOOL_REPLAN
+          || isPlannerReadOnlyDenial(data)
+        ) {
+          // 控制工具被拒（例如角色不符）或 Planner 只读护栏拦截不是执行工具失败。
+          markExecutorStep()
           return next
         }
-        return { ...next, consecutiveErrorResults: state.consecutiveErrorResults + 1 }
+        next = { ...next, consecutiveErrorResults: state.consecutiveErrorResults + 1 }
+        markExecutorStep()
+        return next
       }
 
       if (call?.name === TOOL_HANDOFF && call.plan !== undefined) {
@@ -313,13 +363,18 @@ export function applyOrchestratorEvent(state, event) {
             epoch: state.compactionEpoch,
           },
           handoffCount: state.handoffCount + 1,
+          executorStepsSinceHandoff: 0,
           consecutiveErrorResults: 0,
           reviewLatch: false,
           frictionLatch: false,
+          checkpointLatch: false,
+          executorStepHadToolResult: false,
         }
       }
 
-      return { ...next, consecutiveErrorResults: 0 }
+      next = { ...next, consecutiveErrorResults: 0 }
+      markExecutorStep()
+      return next
     }
 
     case 'user/message': {
@@ -329,6 +384,9 @@ export function applyOrchestratorEvent(state, event) {
       }
       if (kind === FRICTION_SOURCE && !state.frictionLatch) {
         return { ...state, frictionLatch: true }
+      }
+      if (kind === CHECKPOINT_SOURCE && !state.checkpointLatch) {
+        return { ...state, checkpointLatch: true }
       }
       return state
     }
@@ -341,20 +399,48 @@ export function applyOrchestratorEvent(state, event) {
     case 'compaction/prune':
       return { ...state, compactionEpoch: state.compactionEpoch + 1 }
 
+    case 'step/start':
+      return state.executorStepHadToolResult === true
+        ? { ...state, executorStepHadToolResult: false }
+        : state
+
+    case 'step/end': {
+      let next = state
+      if (
+        state.enabled
+        && !state.halted
+        && state.executorStepHadToolResult === true
+        && lastRoleOf(state) === 'executor'
+        && nextRoleOf(state) === 'executor'
+      ) {
+        next = { ...next, executorStepsSinceHandoff: state.executorStepsSinceHandoff + 1 }
+      }
+      if (state.executorStepHadToolResult === true) {
+        next = { ...next, executorStepHadToolResult: false }
+      }
+      return next
+    }
+
     case 'turn/start':
       return {
         ...state,
         activePlan: null,
         handoffCount: 0,
+        executorStepsSinceHandoff: 0,
+        executorStepHadToolResult: false,
         consecutiveErrorResults: 0,
         reviewLatch: false,
         frictionLatch: false,
+        checkpointLatch: false,
         pendingCalls: [],
       }
 
     case 'turn/end': {
       let next = state
       if (state.pendingCalls.length > 0) next = { ...next, pendingCalls: [] }
+      if (state.executorStepHadToolResult === true) {
+        next = { ...next, executorStepHadToolResult: false }
+      }
       const failure = data?.reason?.kind === 'error' ? data.reason.error : null
       if (
         failure?.code === 'MODEL_SWITCH_COMPACTION_FAILED'
@@ -390,6 +476,10 @@ function buildView(state, config) {
     handoffCount: state.handoffCount,
     maxHandoffsPerTurn: config.maxHandoffsPerTurn,
     autoReview: config.autoReview,
+    enforcePlannerReadOnly: config.enforcePlannerReadOnly,
+    executorStepsSinceHandoff: state.executorStepsSinceHandoff,
+    maxExecutorStepsPerHandoff: config.maxExecutorStepsPerHandoff,
+    returnToPlannerOnUserMessage: config.returnToPlannerOnUserMessage,
     consecutiveErrorResults: state.consecutiveErrorResults,
     reviewLatch: state.reviewLatch,
     frictionLatch: state.frictionLatch,
