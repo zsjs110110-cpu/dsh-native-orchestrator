@@ -1,6 +1,6 @@
 # DSH 原生 Orchestrator 设计方案（含模型选择器 GUI）
 
-- 状态：**方案 rev2；已按本案实现 v0.1.0**（2026-12-19：Host、Client、测试、Desktop profile 部署与真机验收 PASS；验收代码 `8822afc`，`main` 文档提交 `82dd39f`。缓存优化随后合入 `main`（`391a6a3`），尚未重新做真机复测。2026-12-20 又按实际会话证据修复周期复核重入写入、第三方 `compress` 补偿等，`stateVersion` 升至 6；尚未重装、重载或真机复测）
+- 状态：**方案 rev2；已按本案实现 v0.1.0**（2026-12-19：Host、Client、测试、Desktop profile 部署与真机验收 PASS；验收代码 `8822afc`，`main` 文档提交 `82dd39f`。缓存优化随后合入 `main`（`391a6a3`），尚未重新做真机复测。2026-12-20 又按实际会话证据修复周期复核重入写入、第三方 `compress` 补偿等，`stateVersion` 升至 6；其中周期复核重入修复已于 2026-12-20 在重启后的真实会话中复测通过，其余修复尚未真机复测）
 - 审计：`AUDIT-20261219.md`（Qwen，2026-12-19）；本版逐条核对、修订后的设计。
 - 日期：2026-12-19
 - 目标：DeepSeek Harness（DSH）0.3.0-rc.4，Desktop profile
@@ -349,10 +349,11 @@ DSH 自带的实验性 `dsh-experimental-auto-review` 名字相近但不是这�
 ## 14. 2026-12-20 实际会话故障修复
 
 - **P0 周期复核未触发（重入写入）**：对真实会话日志重放，Executor 有 130 个带工具结果的步骤，`executorStepsSinceHandoff` 达到 130，但没有任何 `orchestrator:checkpoint` 注入。原因是旧 live 监听在 `session/event` 的 `step/end` 中直接调用 `agent.model.select()`；DSH 的 `SessionStore` 在发布事件期间禁止重入 append，会抛 `session append cannot reenter while another append is being published`。`trySelect` 捕获后只记录警告并复位 `checkpointPending`，后续每个步骤都重复失败。修正：在 `tools/result`（早于 durable `tool/result` 与 `step/end`，且不在 session 发布窗口内）处理触发步的第一个工具结果，执行切换与 `agent.inject`；计数仍由 projection 在 `step/end` 完成。默认 `maxExecutorStepsPerHandoff` 从 12 调为 24。`turn/start` 中同步切模型也已移除（新回合由 `agent/inbox/claimed` 处理），`turn/end` 的失败回滚延后到 `queueMicrotask`。
+- **P0 真机复测**：重启 DSH 后新建会话 `session-249d2b55-29d8-4abe-80c2-d8980c86d620`（Planner `qwen-token-plan-individual-cn/qwen3.8-flash@high`，Executor `qwen-token-plan-individual-cn/deepseek-v4.1-flash-1214@medium`），handoff 后 Executor 严格串行 24 次 `read`；第 24 次读取的 tool result 后出现 Planner 的 `model/selection`，并收到 `source.kind = orchestrator:checkpoint` 的消息「Executor has completed 24 steps since the last handoff (checkpoint limit 24).…」，此时链尚未到 `END`。这验证了 P0 的新调度在真实 DSH 中生效；先前未重启进程中的 26 次读取测试加载的是旧模块，不构成反例。
 - **第三方 `compress` 不推进压缩纪元**：成功的 `compress` 工具结果推进 `compactionEpoch`，失败不推进；`pendingCalls` 可暂存该调用。下一份 runtime-context 因此恢复完整活动计划、触发条件和 `skip_review`。
 - **兼容性**：`plannerAllowedTools` 按精确工具名扩展 Planner 只读白名单；它在 blocked 列表、`str_replace_editor` 与 shell 参数校验之后生效，不能绕过这些限制。`Write-Host` 加入 PowerShell 只读命令。第三方只读工具不会被自动识别，默认仍拒绝未知工具。
 - **复核提示**：`buildReviewMessage` 要求 Planner 至少做一次关键交付物或客观证据的只读抽查，不得只凭 Executor 总结或压缩摘录放行。
-- **验证**：新增测试覆盖 `tools/result` 调度、`session/event` 重入 append 守卫、成功/失败 `compress`、`plannerAllowedTools`、`Write-Host` 与复核提示；`npm run check` 通过客户端构建（`client.js` 53609 字节）与 88/88 测试。用修改后的 projection 离线重放原会话日志，`executorStepsSinceHandoff` 最大值仍为 130，`seq 870` 的成功 `compress` 令 `compactionEpoch = 1`，按此状态构建的 runtime-context 含完整活动计划。真实模型与真实 DSH 运行时未复测（本次未重装、未重载）。
+- **验证**：新增测试覆盖 `tools/result` 调度、`session/event` 重入 append 守卫、成功/失败 `compress`、`plannerAllowedTools`、`Write-Host` 与复核提示；`npm run check` 通过客户端构建（`client.js` 53609 字节）与 88/88 测试。用修改后的 projection 离线重放原会话日志，`executorStepsSinceHandoff` 最大值仍为 130，`seq 870` 的成功 `compress` 令 `compactionEpoch = 1`，按此状态构建的 runtime-context 含完整活动计划。P0 已在真实 DSH 运行时与真实模型上复测通过；P1/P2/P3 等其余修复尚未逐项真机复测（本次未重装、未重载）。
 
 ## 附：术语
 

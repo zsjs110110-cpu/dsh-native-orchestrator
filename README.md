@@ -2,7 +2,7 @@
 
 DeepSeek Harness（DSH）的双模型 Planner / Executor 编排插件。它在**同一个会话、同一份对话**里按角色切换模型，而不是把任务交给子代理；不依赖 Antigravity，也不止于搬运其他插件的提示词。
 
-> 状态：当前实现通过 88 项单元 / 集成 / DOM 交互测试与客户端构建。`main` 已包含缓存优化，以及 Planner 只读护栏、周期性 Executor 复核、用户中途插话切回 Planner 和 Executor `replan_triggers` 重放。此前 `82dd39f`（验收代码 `8822afc`，72 项测试）已在 Desktop profile 完成真机验收（结论 **PASS**，见 [ACCEPTANCE-20261219.md](ACCEPTANCE-20261219.md)）；真机验收脚本见 [TEST-PLAN.md](TEST-PLAN.md)。这些后续改动尚未在真实模型上复测，本次也没有额外重载或重启 DSH。2026-12-20 又修复了实际会话暴露的周期复核重入写入、第三方 `compress` 后的计划重放缺失和若干护栏误报；同样只在本地模拟 Host / jsdom 与旧日志离线重放中验证，尚未重装、重载或做真实模型复测。
+> 状态：当前实现通过 88 项单元 / 集成 / DOM 交互测试与客户端构建。`main` 已包含缓存优化，以及 Planner 只读护栏、周期性 Executor 复核、用户中途插话切回 Planner 和 Executor `replan_triggers` 重放。此前 `82dd39f`（验收代码 `8822afc`，72 项测试）已在 Desktop profile 完成真机验收（结论 **PASS**，见 [ACCEPTANCE-20261219.md](ACCEPTANCE-20261219.md)）；真机验收脚本见 [TEST-PLAN.md](TEST-PLAN.md)。2026-12-20 又修复了实际会话暴露的周期复核重入写入、第三方 `compress` 后的计划重放缺失和若干护栏误报；其中**周期复核重入修复已在重启后的真实 DSH 会话与真实模型上复测通过**（24 次 `read` 后触发 checkpoint），其余修复仍仅经本地模拟 Host / jsdom 与旧日志离线重放验证。
 
 ## 它能做什么
 
@@ -80,13 +80,14 @@ DeepSeek Harness（DSH）的双模型 Planner / Executor 编排插件。它在**
 - 对原验收会话日志的离线重放（该日志没有 compaction 事件；使用本版代码）：6 份 runtime-context 中的 `<orchestrator_state>` 状态块合计从 3445 → 1287 字符（−2158，−62.6%）；4 份带计划快照从 817/816/790/804 字符降到 342/181/350/196 字符。这是状态块字符数，不含 DSH 其它上下文，不是 token 计费或 provider 缓存命中率；缓存优化合入后尚未在真实模型上重跑。
 - 以上优化不能使不同 provider/model 共享 KV cache：每次真正换模型仍需重新预填充。想进一步省钱，应优先使用能力合适的同模型不同 effort（是否共享缓存取决于 provider），让 Planner 对确有把握的低风险机械改动设置 `skip_review`，或在能接受少一次复核时把包内配置的 `autoReview` 设为 `false`。
 
-### 2026-12-20 实际会话故障修复（尚未真机复测）
+### 2026-12-20 实际会话故障修复（P0 周期复核已真机复测）
 
 - **周期复核没有触发**：旧实现把切换写在 `session/event` 的 `step/end` 监听器里，而 DSH 的 `SessionStore` 在发布事件期间禁止重入 append；`agent.model.select()` 抛错后被捕获并复位 `checkpointPending`，因此真实会话执行了 130 个带工具结果的 Executor 步骤也没有触发一次。现在改为在 `tools/result` 处理器中判断并切换（此时不在 session append 发布窗口内），同时仍由 projection 的 `step/end` 计数；默认阈值从 12 调到 24。
 - **第三方 `compress` 隐藏计划**：成功的 `compress` 工具调用现在也会推进 `compactionEpoch`，即使没有 DSH compaction 事件，下一次 runtime-context 也会重放完整活动计划、触发条件和 `skip_review`。
 - **只读护栏兼容性**：`plannerAllowedTools` 可按精确工具名扩展 Planner 的只读白名单（不能绕过 `BLOCKED_TOOL_NAMES`、`str_replace_editor` 与 shell 参数检查）；同时放行 `Write-Host`。未知工具仍默认拒绝；任意第三方只读工具都需要显式配置。
 - **复核抽查**：自动复核提示现在要求 Planner 至少对关键交付物或客观证据做一次只读抽查，不能仅凭 Executor 总结或压缩摘录放行。
 - **离线重放验证**：用修改后的 projection 重放原会话日志，`executorStepsSinceHandoff` 的最大值仍为 130；`seq 870` 的成功 `compress` 结果使 `compactionEpoch` 变为 1；按该状态构建的 runtime-context 重新包含完整活动计划。这只是旧日志 + 新折叠代码的离线验证，不是已修插件在真实模型上的重跑。
+- **真机复测（P0）**：2026-12-20 21:57 之后的新会话 `session-249d2b55-29d8-4abe-80c2-d8980c86d620` 中，Planner 为 `qwen-token-plan-individual-cn/qwen3.8-flash@high`、Executor 为 `qwen-token-plan-individual-cn/deepseek-v4.1-flash-1214@medium`；handoff 后 Executor 严格串行 24 次 `read`，第 24 次读取的 tool result 后切换回 Planner，并收到 `source.kind = orchestrator:checkpoint` 的消息「Executor has completed 24 steps since the last handoff (checkpoint limit 24). …」。触发时链尚未到 `END`，按测试要求停止读取。此前 21:24 在未重启进程里的 26 次 `read` 无 checkpoint，是因为运行的是旧模块；重启后复测确认 P0 修复生效。
 
 ## 配置
 
@@ -118,7 +119,7 @@ plannerAllowedTools: []
 - 目录刷新对 DSH 0.3.0-rc.4 的 `modelDirectories.catalog.refresh()` 是私有字段耦合：当前版本可用，未来 DSH 若改动会退回只刷新插件面板的路径，原生模型菜单不会同步。
 - 第一版**没有**接入 DSH 的 plan mode，也没有做聊天内时间线、独立设置页或图形化状态面板；GUI 只有模型菜单中的入口与配置 pane。
 - 本插件不发起任何自己的模型 API 请求，但有复核/交接时会正常触发 DSH 的模型步骤；所选模型由 DSH 现有适配器提供，数据去向与费用遵循你的 DSH 配置。
-- 新增的 Planner 只读硬护栏、周期性 Executor 复核、用户中途插话切回 Planner 与 Executor `replan_triggers` 保留逻辑，以及 2026-12-20 的重入修复、第三方 `compress` 补偿与 `plannerAllowedTools`，目前仅经本地模拟 Host、单元测试、jsdom 测试与旧日志离线重放验证，**尚未在真实 DSH 运行时与真实模型上复测**。
+- 新增的 Planner 只读硬护栏、周期性 Executor 复核、用户中途插话切回 Planner 与 Executor `replan_triggers` 保留逻辑（PR #1），以及 2026-12-20 的第三方 `compress` 补偿与 `plannerAllowedTools` 等修复，仍只在本地模拟 Host、单元测试、jsdom 与旧日志离线重放中验证；其中**周期性 Executor 复核的重入修复已于 2026-12-20 在真实 DSH 运行时与真实模型上复测通过**。
 
 ## 开发与验证
 
