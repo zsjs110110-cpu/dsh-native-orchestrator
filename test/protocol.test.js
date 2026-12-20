@@ -80,6 +80,9 @@ test('protocol text is short, role neutral and reflects read-only guard mode', (
   const soft = buildProtocolText({ ...CONFIG, enforcePlannerReadOnly: false })
   assert.ok(soft.length < 1800)
   assert.match(soft, /not a technical sandbox/)
+
+  const noCheckpoint = buildProtocolText({ ...CONFIG, maxExecutorStepsPerHandoff: 0 })
+  assert.equal(noCheckpoint.includes('periodic execution checkpoints'), false)
 })
 
 test('dynamic context is absent while inactive and keeps triggers visible for Executor without repeating the plan', () => {

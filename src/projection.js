@@ -14,7 +14,7 @@ import {
 import { normalizeHandoffArgs } from './tool-args.js'
 
 export const PROJECTION_KEY = 'orchestrator'
-export const STATE_VERSION = 4
+export const STATE_VERSION = 5
 
 const routeSchema = z.union([
   z.null(),
@@ -61,6 +61,10 @@ const stateSchema = z.object({
   activePlan: activePlanSchema,
   handoffCount: z.number().int().nonnegative(),
   executorStepsSinceHandoff: z.number().int().nonnegative(),
+  // Scratch bit for the pure fold: set by a tool/result that belongs to an
+  // Executor step, consumed and cleared at that step's end. Never part of the
+  // runtime context (so it does not disturb snapshot de-duplication).
+  executorStepHadToolResult: z.boolean(),
   consecutiveErrorResults: z.number().int().nonnegative(),
   reviewLatch: z.boolean(),
   frictionLatch: z.boolean(),
@@ -106,6 +110,7 @@ export function initialOrchestratorState() {
     activePlan: null,
     handoffCount: 0,
     executorStepsSinceHandoff: 0,
+    executorStepHadToolResult: false,
     consecutiveErrorResults: 0,
     reviewLatch: false,
     frictionLatch: false,
@@ -214,6 +219,7 @@ export function applyOrchestratorEvent(state, event) {
           activePlan: null,
           handoffCount: 0,
           executorStepsSinceHandoff: 0,
+          executorStepHadToolResult: false,
           consecutiveErrorResults: 0,
           reviewLatch: false,
           frictionLatch: false,
@@ -231,6 +237,7 @@ export function applyOrchestratorEvent(state, event) {
           activePlan: null,
           handoffCount: 0,
           executorStepsSinceHandoff: 0,
+          executorStepHadToolResult: false,
           consecutiveErrorResults: 0,
           reviewLatch: false,
           frictionLatch: false,
@@ -269,13 +276,17 @@ export function applyOrchestratorEvent(state, event) {
       let pending = state.pending
       if (pending != null && selectionEquals(pending, observed)) pending = null
       if (pending !== state.pending) next = { ...next, pending }
-      if (next.enabled && !next.halted) {
-        const observedRole = roleForSelection(next, observed)
-        if (observedRole === 'executor') {
-          next = { ...next, executorStepsSinceHandoff: next.executorStepsSinceHandoff + 1 }
-        } else if (observedRole === 'planner' && next.executorStepsSinceHandoff !== 0) {
-          next = { ...next, executorStepsSinceHandoff: 0 }
-        }
+      // A real request/header carries no reliable "one step" meaning (the
+      // normal tool loop reuses one header for many steps). It only marks an
+      // actual switch back to Planner, which closes the current checkpoint
+      // window; steps are counted from step/end in the `step/end` case below.
+      if (
+        next.enabled
+        && !next.halted
+        && roleForSelection(next, observed) === 'planner'
+        && next.executorStepsSinceHandoff !== 0
+      ) {
+        next = { ...next, executorStepsSinceHandoff: 0 }
       }
       return next
     }
@@ -322,6 +333,11 @@ export function applyOrchestratorEvent(state, event) {
       }
 
       const call = state.pendingCalls.find(entry => entry.callId === callId)
+      const markExecutorStep = () => {
+        if (lastRoleOf(state) !== 'executor' || next.executorStepHadToolResult) return
+        next = { ...next, executorStepHadToolResult: true }
+      }
+
       if (isFailedToolResult(data)) {
         if (
           call?.name === TOOL_HANDOFF
@@ -329,9 +345,12 @@ export function applyOrchestratorEvent(state, event) {
           || isPlannerReadOnlyDenial(data)
         ) {
           // 控制工具被拒（例如角色不符）或 Planner 只读护栏拦截不是执行工具失败。
+          markExecutorStep()
           return next
         }
-        return { ...next, consecutiveErrorResults: state.consecutiveErrorResults + 1 }
+        next = { ...next, consecutiveErrorResults: state.consecutiveErrorResults + 1 }
+        markExecutorStep()
+        return next
       }
 
       if (call?.name === TOOL_HANDOFF && call.plan !== undefined) {
@@ -349,10 +368,13 @@ export function applyOrchestratorEvent(state, event) {
           reviewLatch: false,
           frictionLatch: false,
           checkpointLatch: false,
+          executorStepHadToolResult: false,
         }
       }
 
-      return { ...next, consecutiveErrorResults: 0 }
+      next = { ...next, consecutiveErrorResults: 0 }
+      markExecutorStep()
+      return next
     }
 
     case 'user/message': {
@@ -377,12 +399,35 @@ export function applyOrchestratorEvent(state, event) {
     case 'compaction/prune':
       return { ...state, compactionEpoch: state.compactionEpoch + 1 }
 
+    case 'step/start':
+      return state.executorStepHadToolResult === true
+        ? { ...state, executorStepHadToolResult: false }
+        : state
+
+    case 'step/end': {
+      let next = state
+      if (
+        state.enabled
+        && !state.halted
+        && state.executorStepHadToolResult === true
+        && lastRoleOf(state) === 'executor'
+        && nextRoleOf(state) === 'executor'
+      ) {
+        next = { ...next, executorStepsSinceHandoff: state.executorStepsSinceHandoff + 1 }
+      }
+      if (state.executorStepHadToolResult === true) {
+        next = { ...next, executorStepHadToolResult: false }
+      }
+      return next
+    }
+
     case 'turn/start':
       return {
         ...state,
         activePlan: null,
         handoffCount: 0,
         executorStepsSinceHandoff: 0,
+        executorStepHadToolResult: false,
         consecutiveErrorResults: 0,
         reviewLatch: false,
         frictionLatch: false,
@@ -393,6 +438,9 @@ export function applyOrchestratorEvent(state, event) {
     case 'turn/end': {
       let next = state
       if (state.pendingCalls.length > 0) next = { ...next, pendingCalls: [] }
+      if (state.executorStepHadToolResult === true) {
+        next = { ...next, executorStepHadToolResult: false }
+      }
       const failure = data?.reason?.kind === 'error' ? data.reason.error : null
       if (
         failure?.code === 'MODEL_SWITCH_COMPACTION_FAILED'

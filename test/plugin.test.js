@@ -439,10 +439,12 @@ test('Planner read-only guard blocks mutations in Planner steps and same-step tr
   const reads = { count: 0 }
   const edits = { count: 0 }
   const shells = { count: 0 }
+  const unknown = { count: 0 }
   const d1 = registerDummyTool(root, 'write', writes)
   const d2 = registerDummyTool(root, 'read', reads)
   const d3 = registerDummyTool(root, 'str_replace_editor', edits)
   const d4 = registerDummyTool(root, 'bash', shells)
+  const d5 = registerDummyTool(root, 'some_unknown_mcp_tool', unknown)
 
   // Normal Planner step: mutations blocked, read-only allowed, no friction counted.
   let res = await h.runTool(root, 'write', { path: 'x.txt', content: 'hi' })
@@ -461,6 +463,14 @@ test('Planner read-only guard blocks mutations in Planner steps and same-step tr
   assert.equal(shells.count, 0)
   assert.equal(h.state(root).consecutiveErrorResults, 0)
   assert.equal(root.injected.length, 0)
+
+  // Read-only mode is default-deny: an unrecognized/MCP/custom tool cannot
+  // slip past by not appearing on a mutation denylist.
+  res = await h.runTool(root, 'some_unknown_mcp_tool', {})
+  assert.equal(res.ok, false)
+  assert.equal(res.error.info?.code, PLANNER_READ_ONLY_CODE)
+  assert.equal(unknown.count, 0)
+  assert.equal(h.state(root).consecutiveErrorResults, 0)
 
   assert.equal((await h.runTool(root, 'read', { path: 'x.txt' })).ok, true)
   assert.equal((await h.runTool(root, 'str_replace_editor', { command: 'view', path: 'x.txt' })).ok, true)
@@ -498,7 +508,7 @@ test('Planner read-only guard blocks mutations in Planner steps and same-step tr
   assert.equal(res.error.info?.code, PLANNER_READ_ONLY_CODE)
   assert.equal(writes.count, 1)
 
-  d1(); d2(); d3(); d4()
+  d1(); d2(); d3(); d4(); d5()
   assert.deepEqual(h.warnings(), [])
 })
 
@@ -525,18 +535,22 @@ test('periodic Executor checkpoint returns to Planner once and rearms after hand
 
   assert.equal((await h.runTool(root, TOOL_HANDOFF, { plan: '1. Investigate and fix.' })).ok, true)
 
-  // Steps 1 and 2 do not trigger checkpoint.
+  // One request/header opens the Executor series; the following steps reuse
+  // it, as the real DSH tool loop does (no per-step request/header).
   h.requestHeader(root)
   assert.equal((await h.runTool(root, 'read', {})).ok, true)
   h.endStep(root)
-  h.requestHeader(root)
+  assert.equal(h.state(root).executorStepsSinceHandoff, 1)
+  assert.equal(root.injected.length, 0)
   assert.equal((await h.runTool(root, 'read', {})).ok, true)
   h.endStep(root)
   assert.equal(h.state(root).executorStepsSinceHandoff, 2)
   assert.equal(root.injected.length, 0)
+  // A header alone (same series) is not an Executor step.
+  h.requestHeader(root)
+  assert.equal(h.state(root).executorStepsSinceHandoff, 2)
 
   // Step 3 with a tool result triggers checkpoint on step/end.
-  h.requestHeader(root)
   assert.equal((await h.runTool(root, 'read', {})).ok, true)
   h.endStep(root)
   assert.equal(root.injected.length, 1)
@@ -558,8 +572,8 @@ test('periodic Executor checkpoint returns to Planner once and rearms after hand
   assert.equal(h.state(root).executorStepsSinceHandoff, 0)
   assert.equal((await h.runTool(root, TOOL_HANDOFF, { plan: '2. Continue.' })).ok, true)
   assert.equal(h.state(root).checkpointLatch, false)
+  h.requestHeader(root)
   for (let i = 0; i < 3; i += 1) {
-    h.requestHeader(root)
     assert.equal((await h.runTool(root, 'read', {})).ok, true)
     h.endStep(root)
   }
@@ -569,8 +583,8 @@ test('periodic Executor checkpoint returns to Planner once and rearms after hand
   // A step without any tool results does not trigger checkpoint.
   h.requestHeader(root)
   assert.equal((await h.runTool(root, TOOL_HANDOFF, { plan: '3. Finish with text.' })).ok, true)
+  h.requestHeader(root)
   for (let i = 0; i < 3; i += 1) {
-    h.requestHeader(root)
     h.endStep(root)
   }
   assert.equal(root.injected.length, 2)
@@ -585,8 +599,8 @@ test('maxExecutorStepsPerHandoff: 0 disables periodic checkpoints', async () => 
   const reads = { count: 0 }
   const dispose = registerDummyTool(root, 'read', reads)
   assert.equal((await h.runTool(root, TOOL_HANDOFF, { plan: '1. Long run.' })).ok, true)
+  h.requestHeader(root)
   for (let i = 0; i < 15; i += 1) {
-    h.requestHeader(root)
     assert.equal((await h.runTool(root, 'read', {})).ok, true)
     h.endStep(root)
   }

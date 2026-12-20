@@ -18,6 +18,7 @@ test('isReadOnlyShellCommand allows safe inspection commands', () => {
     'git -C src status',
     'git tag -l',
     'git remote -v',
+    'git remote show origin',
     'git config --get user.name',
     'ls -la',
     'rg "foo|bar" src/',
@@ -34,8 +35,12 @@ test('isReadOnlyShellCommand allows safe inspection commands', () => {
     'gh auth status',
     'find src -name "*.js"',
     'FOO=1 rg bar src',
+    'go env GOTOOLCHAIN',
+    'git config --global --get user.name',
+    'git log --oneline -n 5',
     'pwd && git status',
     'sort input.txt | uniq',
+    'uniq input.txt',
   ]
   for (const command of allowed) {
     assert.equal(isReadOnlyShellCommand(command), true, `expected read-only: ${command}`)
@@ -74,6 +79,24 @@ test('isReadOnlyShellCommand blocks mutating, deceptive, and unparseable command
     'ls &',
     'ls | ',
     'xargs rm',
+    // Argument-level escapes from the first review that must stay closed.
+    'env -i rm -rf tmp',
+    'env -S "rm -rf tmp"',
+    'rg --pre rm foo .',
+    'rg --pre-glob "*" --pre sh foo .',
+    'git diff --output=x.txt',
+    'git log --output=x.txt',
+    'git show --output=x.txt HEAD',
+    'git grep --open-files-in-pager=rm foo',
+    'git reflog expire --all',
+    'git remote -v set-url origin https://example.invalid/x.git',
+    'go env -w GOTOOLCHAIN=local',
+    'sort --compress-program=sh in.txt',
+    'Where-Object { Remove-Item x }',
+    'Get-Content (Remove-Item x)',
+    "Get-ChildItem [scriptblock]'Remove-Item x'",
+    'uniq in.txt out.txt',
+    'git config user.name foo --get',
   ]
   for (const command of blocked) {
     assert.equal(isReadOnlyShellCommand(command), false, `expected blocked: ${command}`)
@@ -88,16 +111,28 @@ test('evaluatePlannerToolAccess guards mutations while allowing read-only and co
   assert.equal(evaluatePlannerToolAccess({ name: 'str_replace_editor', arguments: { command: 'view', path: 'a.js' } }), null)
   assert.equal(evaluatePlannerToolAccess({ name: 'bash', arguments: { command: 'git status' } }), null)
   assert.equal(evaluatePlannerToolAccess({ name: 'pwsh', arguments: { command: 'Get-ChildItem src' } }), null)
+  assert.equal(evaluatePlannerToolAccess({ name: 'web_search', arguments: { query: 'x' } }), null)
+  assert.equal(evaluatePlannerToolAccess({ name: 'ask_user_question', arguments: {} }), null)
 
-  // Outer run_code envelope is allowed; nested calls carry exec.parent and are guarded.
-  assert.equal(evaluatePlannerToolAccess({ name: 'run_code', arguments: { code: 'return 1' } }), null)
+  // A top-level PTC program can use Node's fs API directly, so run_code is
+  // denied for Planner. Nested ordinary tool calls are still guarded by name.
+  const nestedRunCode = evaluatePlannerToolAccess({
+    name: 'run_code',
+    parent: Symbol('p'),
+    arguments: { code: 'return 1' },
+  })
+  assert.equal(nestedRunCode?.info?.code, PLANNER_READ_ONLY_CODE)
   assert.equal(evaluatePlannerToolAccess({ name: 'read', parent: Symbol('p'), arguments: { path: 'a.js' } }), null)
   const nestedWrite = evaluatePlannerToolAccess({ name: 'write', parent: Symbol('p'), arguments: { path: 'a.js' } })
   assert.equal(nestedWrite?.info?.code, PLANNER_READ_ONLY_CODE)
   assert.equal(nestedWrite?.info?.name, PLANNER_READ_ONLY_ERROR_NAME)
   assert.match(nestedWrite.reason, /orchestrator_handoff/)
 
-  for (const name of ['write', 'edit', 'apply_patch', 'terminal_send', 'document_convert']) {
+  for (const name of [
+    'write', 'edit', 'apply_patch', 'terminal_send', 'document_convert',
+    'subagent', 'workflow', 'schedule_edit', 'create_goal', 'job_kill',
+    'some_unknown_mcp_tool',
+  ]) {
     const denial = evaluatePlannerToolAccess({ name, arguments: {} })
     assert.equal(denial?.info?.code, PLANNER_READ_ONLY_CODE, `expected ${name} blocked`)
   }

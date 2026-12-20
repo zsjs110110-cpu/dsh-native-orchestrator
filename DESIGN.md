@@ -217,8 +217,8 @@ DSH 的内建 `installModelSelection` 在 provider/model 改变时已经自动�
 - 不在 Planner/Executor 之间切换工具 schema：两个控制工具在 active 期间一直可见，分阶段靠提示词和工具自己的状态校验；进入 `suspended` / `halted` 才整组移除。每次工具可见性变化，DSH 会自动追加 `developer/message` 的 tool-addition / tool-removal 通知——这是原生副作用，不由插件控制。因此启用、暂停、恢复都会在对话里留下一条工具变化消息，验收和 UI 不能假装没有。
 - 启用/禁用会改变提示词和工具集，接受这次缓存影响；换模型或换 provider 也可能让 provider 端缓存失效。这是这套模式的固有成本。另见 §5.1 的额外摘要调用。
 - DSH 的上下文压缩**不会压缩或重建 system prompt**。它追加 `compaction/summary` 和替换用的 `user/message`，让已保留的 runtime-context 快照被遮蔽；下一次 preStep 的运行时上下文投影会重新发一份完整快照。由于 `compactionEpoch` 已递增（见下），这份快照会恢复来自 projection 的当前活动计划与触发条件。不需要插件自己监听压缩或改历史。
-- **缓存优化（已合入 `main`，`391a6a3`）**：DSH 的 `RuntimeContextProjection` 只在 context sections 与上次快照不相等时才追加新快照；本插件配合这一点，再做三件事。① **计划延迟重放（lazy plan echo）**：未压缩时状态块只写 `role`、`handoff_budget` 和一行指向最新成功 `orchestrator_handoff` 调用的 `active_plan` 指针，不再把计划全文和 `replan_triggers` 复制进每次快照；交接调用本身仍在对话历史里。projection 增加单调递增的 `compactionEpoch`，活动计划记录接受时的 `activePlan.epoch`（`stateVersion 3`）。`compaction/summary` 或 `compaction/prune` 使 `compactionEpoch` 增长，下一次 `buildOrchestratorContext` 在 `compactionEpoch > activePlan.epoch` 时恢复完整的 `active_plan`、`replan_triggers`、`skip_review` —— 即使交接调用已被摘要遮蔽，新旧计划仍有完整依据。若计划是在旧压缩之后接受的，则其 `epoch` 等于当前值，仍走指针路径。② **收紧静态文本**：`PROTOCOL_TEXT` 从 1991 字符缩到 1667 字符，两个控制工具的描述与参数说明也同步去重；这些文本在两个模型中各只需一次前缀预填充。③ **减少无价值切回**：协议明确要求 Planner 只对“低风险、完全明确、有客观检查的机械改动”设置 `skip_review: true`，其它情况保持复核；默认仍开启自动复核，是否跳过仍由 Planner 判断，不降低默认安全阈值。
-- 离线重放已验收会话 `session-4e164448-1201-49b2-a04d-7f02c0327d98` 的日志（原日志无 compaction 事件），6 份 runtime-context 中 `<orchestrator_state>` 状态块合计从 **3445 → 959 字符**（−2486，−72.2%）；四份带计划的快照从 817/816/790/804 字符降到 182/181/182/196 字符。这是状态块字符数的离线对照，不含 DSH 其它上下文，也不是 token 计费或真机缓存命中率。协议与工具文本的缩短同样是前缀字节数，不代表可共享 provider KV cache：每次跨模型/跨 provider 仍需重新预填充（见第 5.1、本节前文）。
+- **缓存优化（原合入 `main`，`391a6a3`；PR #1 后复核）**：DSH 的 `RuntimeContextProjection` 只在 context sections 与上次快照不相等时才追加新快照；本插件配合这一点，再做三件事。① **计划延迟重放（lazy plan echo）**：未压缩时状态块只写 `role`、`handoff_budget` 和一行指向最新成功 `orchestrator_handoff` 调用的 `active_plan` 指针，不再把计划全文复制进每次快照；对 Executor 仍保留简短的 `replan_triggers` 以防轻量模型忘记交回条件，交接调用本身仍在对话历史里。projection 增加单调递增的 `compactionEpoch`，活动计划记录接受时的 `activePlan.epoch`（PR #1 后 `stateVersion 5`）。`compaction/summary` 或 `compaction/prune` 使 `compactionEpoch` 增长，下一次 `buildOrchestratorContext` 在 `compactionEpoch > activePlan.epoch` 时恢复完整的 `active_plan`、`replan_triggers`、`skip_review` —— 即使交接调用已被摘要遮蔽，新旧计划仍有完整依据。若计划是在旧压缩之后接受的，则其 `epoch` 等于当前值，仍走指针路径。② **收紧静态文本**：`PROTOCOL_TEXT` 从 1991 字符缩到 1685 字符（guard off 为 1678；关闭周期复核为 1651），两个控制工具的描述与参数说明也同步去重；这些文本在两个模型中各只需一次前缀预填充。③ **减少无价值切回**：协议明确要求 Planner 只对“低风险、完全明确、有客观检查的机械改动”设置 `skip_review: true`，其它情况保持复核；默认仍开启自动复核，是否跳过仍由 Planner 判断，不降低默认安全阈值。
+- 离线重放已验收会话 `session-4e164448-1201-49b2-a04d-7f02c0327d98` 的日志（原日志无 compaction 事件；使用 PR #1 修复后的代码），6 份 runtime-context 中 `<orchestrator_state>` 状态块合计从 **3445 → 1287 字符**（−2158，−62.6%）；四份带计划的快照从 817/816/790/804 字符降到 342/181/350/196 字符。这是状态块字符数的离线对照，不含 DSH 其它上下文，也不是 token 计费或真机缓存命中率。协议与工具文本的缩短同样是前缀字节数，不代表可共享 provider 缓存：每次跨模型/跨 provider 仍需重新预填充（见第 5.1、本节前文）。
 - runtime context 快照语义上被新版本取代后不会从历史里删除。未压缩时活动计划全文仍保留在 handoff 工具调用参数中（每份一次）；发生压缩后，完整计划会在下一份快照中重放。每回合仍最多 `maxHandoffsPerTurn`（默认 6）次交接，但不再固定按每次交接复制一份计划全文；计划、摘要和触发条件仍应写短。
 
 把默认值换算成成本上限（**只是交接次数上限，不是 token 天花板**）：最多 6 次成功 handoff；每次 handoff 至少是一次 Planner→Executor 切换，若还经过自动复核，再加一次 Executor→Planner 切换，所以单回合最多约 12 次路由切换。每次跨 provider/model 的路由切换都会触发一次 DSH 的压缩压力检查；超阈值时，摘要本身可以是多次模型调用（按 `compactionRetries`）。此外两个角色内部的模型步数、工具调用数没有因为本插件减少，也没有额外 token 预算。因此不能把 `maxHandoffsPerTurn` 当作费用保证，只能说“最多 6 次交接、约 12 次换人、最多约 6 次自动复核”。
@@ -242,7 +242,7 @@ folding 的输入（全部是已有事件）：
 | `turn/end` | `reason.kind === 'error'` 且 `reason.error.code === 'MODEL_SWITCH_COMPACTION_FAILED'` → `halted`；由下一次成功的 `/orchestrator on` 或 `/off` 清除。 |
 | `compaction/summary`、`compaction/prune` | `compactionEpoch += 1`，保留 activePlan 及其 `epoch`；下一步 runtime context 会在 `compactionEpoch > activePlan.epoch` 时重放完整计划。其它压缩事件不改变状态。 |
 
-主要状态字段：`enabled`、`planner`、`executor`、`activePlan`（含 `epoch`）、`compactionEpoch`、`handoffCount`、`consecutiveErrorResults`、`reviewLatch`、`frictionLatch`、`halted`，以及用于推导角色的 `pending` / `lastUsed`。`STATE_VERSION` 为 3。角色本身仍是推导值，不存成独立 phase。不注册新的事件类型，不用审计用的 plugin record，不写自己的 JSON 文件。
+主要状态字段：`enabled`、`planner`、`executor`、`activePlan`（含 `epoch`）、`compactionEpoch`、`handoffCount`、`executorStepsSinceHandoff`、`consecutiveErrorResults`、`reviewLatch`、`frictionLatch`、`checkpointLatch`、`halted`，以及用于推导角色的 `pending` / `lastUsed` 和单步折叠位 `executorStepHadToolResult`。`STATE_VERSION` 为 5。角色本身仍是推导值，不存成独立 phase。不注册新的事件类型，不用审计用的 plugin record，不写自己的 JSON 文件。
 
 **动作在 projection 外面**。新增一个 live `session/event` 监听 `turn/start`：若 enabled、未 halted、且 nextRole 是 executor（上一回合未正常收尾），同步调用 `agent.model.select(planner)`。这个事件在 `agent-loop` 首次 `model.current()` 之前发生，赶得上下一步的 preStep；错误、取消、preStep reject 这些不经过 `agent/turn-stopping` 的路径也由它兜底。上一版把“必要时设回 Planner”写在 projection 的 `turn/start` 行，是错的（审计 G2）。
 
@@ -319,7 +319,7 @@ DSH 自带的实验性 `dsh-experimental-auto-review` 名字相近但不是这�
 
 1. **接入形态**：Host + Client 插件挂在现有 preset 上，不另起 preset。依据：agent 作用域注册有原生支持，第三方 Client bundle 已在本机加载过。另起 preset 会替换用户的提示词、工具和权限格式。
 2. **角色简化**：Planner 兼复核，不单设 reviewing。但必须带 G1 的 durable latch；否则会成无界循环。
-3. **默认值**：`autoReview` 默认开；`skip_review` 由 Planner 对机械小改动显式跳过；Planner 只读仅软约束。模式坍缩用第 11 节的行为评测观测，不靠默认关复核回避。
+3. **默认值**：`autoReview` 默认开；`skip_review` 由 Planner 对机械小改动显式跳过；Planner 只读在工具流水线层默认 enforce（PR #1 起），但仍不是 OS 沙箱。模式坍缩用第 11 节的行为评测观测，不靠默认关复核回避。
 4. **GUI 范围**：两个公开 slot + 命令通道，接受 Chat 里的 `/orchestrator` 命令回执；不改 `/model` 文本弹窗。
 
 仍需用户明确授权的只有真正产生外部影响的动作：安装进 profile、运行真实模型的付费评测。设计本身不再回抛选择题。

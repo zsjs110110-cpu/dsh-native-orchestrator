@@ -22,28 +22,57 @@ const BLOCKED_TOOL_NAMES = new Set([
   'terminal_open',
   'terminal_send',
   'terminal_signal',
+  'terminal_close',
   // Other mutating DSH built-in tools
   'document_convert',
+  'create_goal',
   'schedule_create',
+  'schedule_edit',
   'update_goal',
+  'team_task_update',
+  'job_kill',
+  'subagent',
+  'subagent_fork',
+  'workflow',
   'ralph',
   'session_send_message',
   'team_task_create',
   'send_message',
   'interrupt_agent',
+  // A top-level PTC program can use Node's fs/subprocess APIs directly, so
+  // allowing the run_code envelope would bypass every tool-level check.
+  'run_code',
 ])
 
 const SHELL_TOOL_NAMES = new Set(['bash', 'pwsh', 'shell', 'run_command'])
 
+// Planner is default-deny: only explicitly audited, model-facing read-only
+// tools may run while the guard is active. Any MCP/custom/unknown tool is
+// rejected rather than trusted because it is absent from a mutation denylist.
+const READ_ONLY_TOOL_NAMES = new Set([
+  'read', 'read_image', 'glob', 'grep',
+  'web_search', 'web_fetch',
+  'ask_user_question',
+  'skill',
+  'cordis_inspect',
+  'get_goal',
+  'list_agents', 'list_subagent_models',
+  'load_workspace_dependencies',
+  'schedule_list', 'schedule_view',
+  'job_list', 'job_output',
+  'team_task_list', 'team_task_get',
+  'session_search', 'session_event_search', 'session_event_trace', 'session_event_read', 'session_trace',
+])
+
 const READ_ONLY_UTILITIES = new Set([
   'ls', 'll', 'la', 'dir', 'pwd', 'cat', 'head', 'tail', 'wc',
-  'file', 'stat', 'readlink', 'realpath', 'dirname', 'basename',
-  'which', 'where', 'whereis', 'type', 'echo', 'printf',
-  'true', 'false', 'test', '[',
-  'grep', 'egrep', 'fgrep', 'rg', 'ag', 'fd', 'tree',
+  'stat', 'readlink', 'realpath', 'dirname', 'basename',
+  'which', 'whereis', 'type', 'echo', 'printf',
+  'true', 'false', 'test',
+  'grep', 'egrep', 'fgrep', 'rg',
   'diff', 'cmp', 'comm', 'sort', 'uniq', 'cut', 'tr', 'nl',
-  'od', 'hexdump', 'xxd', 'jq',
-  'uname', 'whoami', 'id', 'hostname', 'date', 'env', 'printenv',
+  'od', 'hexdump', 'jq',
+  'uname', 'whoami', 'id', 'printenv',
   'ps', 'df', 'du', 'free', 'nproc', 'lscpu',
   'sha256sum', 'md5sum', 'shasum', 'cksum', 'strings',
 ])
@@ -84,7 +113,7 @@ const FIND_MUTATION_FLAGS = new Set([
 
 const GIT_READ_ONLY_SUBCOMMANDS = new Set([
   'status', 'log', 'diff', 'show', 'rev-parse', 'ls-files', 'ls-tree',
-  'grep', 'blame', 'describe', 'shortlog', 'reflog', 'merge-base',
+  'grep', 'blame', 'describe', 'shortlog', 'merge-base',
   'cat-file', 'for-each-ref', 'name-rev', 'check-ignore', 'rev-list',
   'count-objects',
 ])
@@ -106,9 +135,8 @@ const GIT_CONFIG_READ_FLAGS = new Set([
   '--get', '--get-all', '--get-regexp', '--list', '-l',
 ])
 
-const GIT_CONFIG_MUTATION_FLAGS = new Set([
-  '--unset', '--unset-all', '--add', '--replace-all',
-  '--remove-section', '--rename-section', '-e', '--edit',
+const GIT_CONFIG_SCOPE_FLAGS = new Set([
+  '--global', '--system', '--local', '--worktree', '--includes', '--no-includes',
 ])
 
 const TOOLCHAIN_BINARIES = new Set([
@@ -185,8 +213,14 @@ function splitShellSegments(command) {
       current += ch
       continue
     }
+
+    // No subshells, PowerShell subexpressions/script blocks/type casts, or
+    // bash brace groups in an allowed command. All of these can execute an
+    // arbitrary command even when the leading executable is read-only (for
+    // example `Where-Object { Remove-Item x }` or `Get-Content (Remove-Item x)`).
     if (ch === '`' || (ch === '$' && next === '(')) return null
     if ((ch === '<' || ch === '>') && next === '(') return null
+    if ('(){}[]'.includes(ch)) return null
 
     // Output redirections: >, >>, >|, &>, 1>, 2>, etc.
     if (ch === '>') return null
@@ -289,12 +323,97 @@ function isReadOnlyFind(args) {
 
 function isReadOnlySort(args) {
   for (const arg of args) {
-    if (arg === '-o' || arg === '--output' || arg.startsWith('--output=')) return false
+    const lower = arg.toLowerCase()
+    if (lower === '-o' || lower === '--output' || lower.startsWith('--output=')) return false
+    if (lower.startsWith('--compress-program')) return false
     if (arg.startsWith('-') && !arg.startsWith('--') && arg.includes('o')) {
       return false
     }
   }
   return true
+}
+
+function isReadOnlyRg(args) {
+  for (const arg of args) {
+    const lower = arg.toLowerCase()
+    if (lower === '--pre' || lower.startsWith('--pre=')) return false
+    if (lower === '--pre-glob' || lower.startsWith('--pre-glob=')) return false
+  }
+  return true
+}
+
+function isReadOnlyUniq(args) {
+  // `uniq [OPTION]... [INPUT [OUTPUT]]`: a second positional operand is an
+  // output file, so only permit one input operand.
+  let operands = 0
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]
+    if (
+      arg === '-f' || arg === '-s' || arg === '-w'
+      || arg === '--skip-fields' || arg === '--skip-chars' || arg === '--check-chars'
+    ) {
+      i += 1
+      continue
+    }
+    if (arg.startsWith('-')) continue
+    operands += 1
+    if (operands > 1) return false
+  }
+  return true
+}
+
+function hasGitOutputOrExecOption(args) {
+  for (const arg of args) {
+    const lower = arg.toLowerCase()
+    if (lower.startsWith('--output')) return true
+    if (lower.startsWith('--open-files-in-pager')) return true
+    if (lower === '--ext-diff' || lower === '--textconv') return true
+  }
+  return false
+}
+
+function isReadOnlyGitConfig(rest) {
+  let i = 0
+  while (i < rest.length) {
+    const token = rest[i]
+    if (GIT_CONFIG_SCOPE_FLAGS.has(token)) {
+      i += 1
+      continue
+    }
+    if (token === '--file' || token === '-f') {
+      i += 2
+      continue
+    }
+    if (token.startsWith('--file=')) {
+      i += 1
+      continue
+    }
+    break
+  }
+  const flag = rest[i]
+  if (!GIT_CONFIG_READ_FLAGS.has(flag)) return false
+  const operands = rest.slice(i + 1)
+  if (flag === '--list' || flag === '-l') return operands.length === 0
+  if (operands.length < 1 || operands.length > 2) return false
+  return operands.every(token => !token.startsWith('-'))
+}
+
+function isReadOnlyGitRemote(rest) {
+  if (rest.length === 0) return true
+  if (rest[0] === '-v' || rest[0] === '--verbose') return rest.length === 1
+
+  const sub = rest[0]
+  const args = rest.slice(1)
+  if (sub === 'show') {
+    const operands = args.filter(token => !token.startsWith('-'))
+    return operands.length === 1 && args.every(token => token === '-n' || !token.startsWith('-'))
+  }
+  if (sub === 'get-url') {
+    const operands = args.filter(token => !token.startsWith('-'))
+    return operands.length === 1
+      && args.every(token => token === '--push' || token === '--all' || !token.startsWith('-'))
+  }
+  return false
 }
 
 function isReadOnlyGit(args) {
@@ -323,7 +442,7 @@ function isReadOnlyGit(args) {
   const rest = args.slice(i + 1)
 
   if (VERSION_OR_HELP_ARGS.has(sub)) return true
-  if (GIT_READ_ONLY_SUBCOMMANDS.has(sub)) return true
+  if (GIT_READ_ONLY_SUBCOMMANDS.has(sub)) return !hasGitOutputOrExecOption(rest)
 
   if (sub === 'branch') {
     let listing = false
@@ -366,17 +485,11 @@ function isReadOnlyGit(args) {
   }
 
   if (sub === 'remote') {
-    if (rest.length === 0) return true
-    return rest[0] === '-v' || rest[0] === '--verbose' || rest[0] === 'show' || rest[0] === 'get-url'
+    return isReadOnlyGitRemote(rest)
   }
 
   if (sub === 'config') {
-    let hasReadFlag = false
-    for (const token of rest) {
-      if (GIT_CONFIG_MUTATION_FLAGS.has(token)) return false
-      if (GIT_CONFIG_READ_FLAGS.has(token)) hasReadFlag = true
-    }
-    return hasReadFlag
+    return isReadOnlyGitConfig(rest)
   }
 
   return false
@@ -391,6 +504,11 @@ function isReadOnlyToolchain(cmd, args) {
     return true
   }
   if (cmd === 'go' && args.length >= 1 && GO_READ_SUBCOMMANDS.has(args[0])) {
+    if (args[0] === 'env') {
+      // `go env -w` / `-u` mutate the persistent Go environment; the read
+      // forms (`go env`, `go env NAME`, `-json`, `-changed`) stay allowed.
+      return !args.slice(1).some(arg => arg === '-w' || arg === '-u')
+    }
     return true
   }
   if (cmd === 'gh') {
@@ -417,13 +535,6 @@ function isReadOnlySegment(segment) {
       start += 1
       continue
     }
-    if (head === 'env' && start < tokens.length - 1 && !tokens[start + 1].startsWith('-')) {
-      start += 1
-      while (start < tokens.length - 1 && ENV_ASSIGNMENT_RE.test(tokens[start])) {
-        start += 1
-      }
-      continue
-    }
     break
   }
 
@@ -438,6 +549,8 @@ function isReadOnlySegment(segment) {
   if (READ_ONLY_POWERSHELL_CMDLETS.has(cmd)) return true
   if (cmd === 'find') return isReadOnlyFind(args)
   if (cmd === 'sort') return isReadOnlySort(args)
+  if (cmd === 'rg') return isReadOnlyRg(args)
+  if (cmd === 'uniq') return isReadOnlyUniq(args)
   if (READ_ONLY_UTILITIES.has(cmd)) return true
   if (cmd === 'git') return isReadOnlyGit(args)
   if (TOOLCHAIN_BINARIES.has(cmd)) return isReadOnlyToolchain(cmd, args)
@@ -485,10 +598,6 @@ export function evaluatePlannerToolAccess(exec) {
   if (!name) return null
   if (name === TOOL_HANDOFF || name === TOOL_REPLAN) return null
 
-  // In DSH PTC mode, nested `tools.*` calls go through tools/pre-execute and
-  // checkGuards with `exec.parent` set, so the outer envelope stays allowed.
-  if (name === 'run_code' && exec?.parent == null) return null
-
   if (BLOCKED_TOOL_NAMES.has(name)) {
     return makeDenial(name, 'workspace or state mutation')
   }
@@ -505,5 +614,6 @@ export function evaluatePlannerToolAccess(exec) {
     return makeDenial(name, 'command is not in the read-only allowlist')
   }
 
-  return null
+  if (READ_ONLY_TOOL_NAMES.has(name)) return null
+  return makeDenial(name, 'tool is not in the Planner read-only allowlist')
 }

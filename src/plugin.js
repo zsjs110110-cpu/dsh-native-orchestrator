@@ -357,7 +357,6 @@ export async function apply(ctx, rawConfig) {
         record.frictionLatched = false
         record.reviewPending = false
         record.checkpointPending = false
-        record.stepSawToolResult = false
         record.resetCommandId = null
         if (state.enabled && !state.halted && nextRoleOf(state) === 'executor') {
           trySelect(agent, state.planner, 'turn/start reset to Planner')
@@ -366,7 +365,6 @@ export async function apply(ctx, rawConfig) {
         record.frictionLatched = false
         record.reviewPending = false
         record.checkpointPending = false
-        record.stepSawToolResult = false
         const failure = event.data?.reason?.kind === 'error' ? event.data.reason.error : null
         if (
           state.halted
@@ -375,18 +373,9 @@ export async function apply(ctx, rawConfig) {
         ) {
           trySelect(agent, state.lastUsed, 'turn/end rollback after a failed model switch')
         }
-      } else if (event?.type === 'step/start' || event?.type === 'request/header') {
-        record.stepSawToolResult = false
-      } else if (event?.type === 'tool/result') {
-        if (lastRoleOf(state) === 'executor') {
-          record.stepSawToolResult = true
-        }
       } else if (event?.type === 'step/end') {
-        const sawToolResult = record.stepSawToolResult
-        record.stepSawToolResult = false
         if (
-          sawToolResult
-          && config.maxExecutorStepsPerHandoff > 0
+          config.maxExecutorStepsPerHandoff > 0
           && isOrchestratorActive(state)
           && lastRoleOf(state) === 'executor'
           && nextRoleOf(state) === 'executor'
@@ -438,7 +427,6 @@ export async function apply(ctx, rawConfig) {
             record.frictionLatched = false
             record.reviewPending = false
             record.checkpointPending = false
-            record.stepSawToolResult = false
           }
           record.resetCommandId = null
         }
@@ -449,7 +437,6 @@ export async function apply(ctx, rawConfig) {
         record.frictionLatched = false
         record.reviewPending = false
         record.checkpointPending = false
-        record.stepSawToolResult = false
       }
       syncTools(agent, record)
     } catch (error) {
@@ -562,7 +549,6 @@ export async function apply(ctx, rawConfig) {
       frictionLatched: false,
       reviewPending: false,
       checkpointPending: false,
-      stepSawToolResult: false,
       resetCommandId: null,
     }
     records.set(agent.id, record)
