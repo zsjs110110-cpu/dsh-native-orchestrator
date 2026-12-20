@@ -2,7 +2,7 @@
 
 DeepSeek Harness（DSH）的双模型 Planner / Executor 编排插件。它在**同一个会话、同一份对话**里按角色切换模型，而不是把任务交给子代理；不依赖 Antigravity，也不止于搬运其他插件的提示词。
 
-> 状态：当前实现通过 85 项单元 / 集成 / DOM 交互测试与客户端构建。`main` 已包含缓存优化，以及 Planner 只读护栏、周期性 Executor 复核、用户中途插话切回 Planner 和 Executor `replan_triggers` 重放。此前 `82dd39f`（验收代码 `8822afc`，72 项测试）已在 Desktop profile 完成真机验收（结论 **PASS**，见 [ACCEPTANCE-20261219.md](ACCEPTANCE-20261219.md)）；真机验收脚本见 [TEST-PLAN.md](TEST-PLAN.md)。这些后续改动尚未在真实模型上复测，本次也没有额外重载或重启 DSH。
+> 状态：当前实现通过 88 项单元 / 集成 / DOM 交互测试与客户端构建。`main` 已包含缓存优化，以及 Planner 只读护栏、周期性 Executor 复核、用户中途插话切回 Planner 和 Executor `replan_triggers` 重放。此前 `82dd39f`（验收代码 `8822afc`，72 项测试）已在 Desktop profile 完成真机验收（结论 **PASS**，见 [ACCEPTANCE-20261219.md](ACCEPTANCE-20261219.md)）；真机验收脚本见 [TEST-PLAN.md](TEST-PLAN.md)。这些后续改动尚未在真实模型上复测，本次也没有额外重载或重启 DSH。2026-12-20 又修复了实际会话暴露的周期复核重入写入、第三方 `compress` 后的计划重放缺失和若干护栏误报；同样只在本地模拟 Host / jsdom 与旧日志离线重放中验证，尚未重装、重载或做真实模型复测。
 
 ## 它能做什么
 
@@ -67,18 +67,26 @@ DeepSeek Harness（DSH）的双模型 Planner / Executor 编排插件。它在**
 - **校验**：`/orchestrator on` 会调用 `ctx.llm.resolveModelInfo` 检查两个路由的 `contextWindow`；指定了 effort 时还检查该模型声明了该 effort。缺失或无效时拒绝启用。Executor 的 contextWindow 小于 Planner 时给出警告但不阻止启用。
 - **同模型双 effort**：允许在同一个 provider/model 上选择两个不同 effort；插件会提示 DSH 将其视为同一模型，不会触发跨模型压缩门。
 - **Planner 只读硬护栏**：默认开启（`enforcePlannerReadOnly: true`）。通过 `tools/pre-execute`（`prepend: true`）与单调 `agent.ctx.tools.guard()` 双重拦截 Planner 阶段的写文件、变更工具、非 `view` 的 `str_replace_editor`、PTC `run_code` 以及不能通过参数级只读白名单的 shell 命令。除显式审计的只读工具和两个控制工具外，未知、MCP 与自定义工具默认拒绝，因此 `subagent`、`workflow`、`schedule_edit`、`create_goal`、`job_kill` 等同样不可用。同一步内 `orchestrator_handoff` / `orchestrator_replan` 后的尾随变更调用也会被拦下，直到对应 `request/header` 切到 Executor。被护栏拦截不计入摩擦回退错误数。
-- **周期性 Executor 复核**：默认每执行 `12` 个带工具结果的 Executor 步骤（`maxExecutorStepsPerHandoff: 12`，设 `0` 关闭）在 `step/end` 自动切回 Planner 并注入 `orchestrator:checkpoint` 复核提示，兜住编译/测试连续失败但不触发 `isError` 的场景。计数由 projection 在 `step/end` 根据该步是否出现过 Executor 的 `tool/result` 递增；`request/header` 只在真正切回 Planner 时清空计数（真实工具循环里同一个 header 可覆盖多个步骤）。
+- **周期性 Executor 复核**：默认每执行 `24` 个带工具结果的 Executor 步骤（`maxExecutorStepsPerHandoff: 24`，设 `0` 关闭）自动切回 Planner 并注入 `orchestrator:checkpoint` 复核提示，兜住编译/测试连续失败但不触发 `isError` 的场景。切换发生在第 24 步的第一个工具结果到达时（`tools/result`，早于 durable `tool/result` 与 `step/end`），**不能**放在 `session/event` 监听里调用 `agent.model.select()`：DSH 的 `SessionStore` 在发布事件期间禁止重入 append，旧实现在 `step/end` 切换会抛错并被吞掉，真实会话因而在 130 个工具步骤中从未触发。计数由 projection 在 `step/end` 根据该步是否出现过 Executor 的 `tool/result` 递增；`request/header` 只在真正切回 Planner 时清空计数（真实工具循环里同一个 header 可覆盖多个步骤）。
 - **用户中途插话切回 Planner**：默认开启（`returnToPlannerOnUserMessage: true`）。在 `agent/inbox/claimed` 识别到真实 `user` 消息且当前处于 Executor 时，立即把下一步切回 Planner。
 - **状态存储**：可重放的编排状态由 `orchestrator` session projection 从既有会话事件（`command/*`、`model/selection`、`request/header`、`tool/call`、`tool/result`、`user/message`、`turn/*`、`step/*`）折叠得到；不新增 session 事件类型，服务重启后可从日志重建。进程内只保留三个“已排队/已注入但尚未落账”的窗口标记：`reviewPending`、`frictionLatched`、`checkpointPending`；消息落账后分别由 projection 的 `reviewLatch` / `frictionLatch` / `checkpointLatch` 接续。projection 另有一个单步折叠位 `executorStepHadToolResult`（`tool/result` 置位、`step/end` 消费并清零，不写入 runtime-context）。重启丢失未落账动作本身，不会改动 projection 状态。
 - **清理**：插件卸载或 agent 销毁时注销提示词贡献、事件监听器和两个控制工具；不修改用户模型选择。
 
 ### 缓存友好性（已合入 `main`，尚未真机复测）
 
-- DSH 的 `RuntimeContextProjection` 只在上下文内容变化时追加一次 runtime-context 快照。角色的切换仍需要快照，但计划全文不再每份复制：在最近一次成功 `orchestrator_handoff` 之后若未发生压缩，`<orchestrator_state>` 只保留 `active_plan` 指针（最新成功 handoff 调用的参数就是完整计划）；对 Executor 仍会保留简短的 `replan_triggers` 以防轻量模型忘记交回条件。`executorStepsSinceHandoff` 不写入 `<orchestrator_state>`，以免破坏每步快照去重。DSH 发生 `compaction/summary` 或 `compaction/prune` 后，`compactionEpoch` 增长，下一份快照自动恢复完整计划、触发条件和 `skip_review`。
-- `orchestrator` projection 升到 `stateVersion: 5`：在 PR #1 的 v4 字段（`executorStepsSinceHandoff`、`checkpointLatch`）之上增加单步折叠位 `executorStepHadToolResult`，并把步骤计数从 `request/header` 改为 `step/end` 语义。升级后旧检查点失效，会从会话日志重算；未压缩的会话不会因此丢计划，计划仍在 handoff 调用参数中。
+- DSH 的 `RuntimeContextProjection` 只在上下文内容变化时追加一次 runtime-context 快照。角色的切换仍需要快照，但计划全文不再每份复制：在最近一次成功 `orchestrator_handoff` 之后若未发生压缩，`<orchestrator_state>` 只保留 `active_plan` 指针（最新成功 handoff 调用的参数就是完整计划）；对 Executor 仍会保留简短的 `replan_triggers` 以防轻量模型忘记交回条件。`executorStepsSinceHandoff` 不写入 `<orchestrator_state>`，以免破坏每步快照去重。DSH 发生 `compaction/summary` 或 `compaction/prune` 后，`compactionEpoch` 增长，下一份快照自动恢复完整计划、触发条件和 `skip_review`。第三方 `compress` 工具（例如 billion-context）不写 DSH 的 compaction 事件，因此成功返回时也推进 `compactionEpoch`，下一份快照同样会恢复完整计划。
+- `orchestrator` projection 升到 `stateVersion: 6`：在 PR #1 的 v4 字段（`executorStepsSinceHandoff`、`checkpointLatch`）之上增加单步折叠位 `executorStepHadToolResult`，并把步骤计数从 `request/header` 改为 `step/end` 语义；v6 再把成功 `compress` 结果作为压缩边界，并修正跨步计数条件。升级后旧检查点失效，会从会话日志重算；未压缩的会话不会因此丢计划，计划仍在 handoff 调用参数中。
 - 协议文本从 1991 字符缩到 1685 字符（guard off 为 1678，关闭周期复核为 1651），两个控制工具的描述与参数说明同步收紧；Planner 指引更明确：只对低风险、完全确定、有客观检查的机械改动设置 `skip_review: true`，高级或不确定的工作保持复核。默认 `autoReview: true` 未改。
 - 对原验收会话日志的离线重放（该日志没有 compaction 事件；使用本版代码）：6 份 runtime-context 中的 `<orchestrator_state>` 状态块合计从 3445 → 1287 字符（−2158，−62.6%）；4 份带计划快照从 817/816/790/804 字符降到 342/181/350/196 字符。这是状态块字符数，不含 DSH 其它上下文，不是 token 计费或 provider 缓存命中率；缓存优化合入后尚未在真实模型上重跑。
 - 以上优化不能使不同 provider/model 共享 KV cache：每次真正换模型仍需重新预填充。想进一步省钱，应优先使用能力合适的同模型不同 effort（是否共享缓存取决于 provider），让 Planner 对确有把握的低风险机械改动设置 `skip_review`，或在能接受少一次复核时把包内配置的 `autoReview` 设为 `false`。
+
+### 2026-12-20 实际会话故障修复（尚未真机复测）
+
+- **周期复核没有触发**：旧实现把切换写在 `session/event` 的 `step/end` 监听器里，而 DSH 的 `SessionStore` 在发布事件期间禁止重入 append；`agent.model.select()` 抛错后被捕获并复位 `checkpointPending`，因此真实会话执行了 130 个带工具结果的 Executor 步骤也没有触发一次。现在改为在 `tools/result` 处理器中判断并切换（此时不在 session append 发布窗口内），同时仍由 projection 的 `step/end` 计数；默认阈值从 12 调到 24。
+- **第三方 `compress` 隐藏计划**：成功的 `compress` 工具调用现在也会推进 `compactionEpoch`，即使没有 DSH compaction 事件，下一次 runtime-context 也会重放完整活动计划、触发条件和 `skip_review`。
+- **只读护栏兼容性**：`plannerAllowedTools` 可按精确工具名扩展 Planner 的只读白名单（不能绕过 `BLOCKED_TOOL_NAMES`、`str_replace_editor` 与 shell 参数检查）；同时放行 `Write-Host`。未知工具仍默认拒绝；任意第三方只读工具都需要显式配置。
+- **复核抽查**：自动复核提示现在要求 Planner 至少对关键交付物或客观证据做一次只读抽查，不能仅凭 Executor 总结或压缩摘录放行。
+- **离线重放验证**：用修改后的 projection 重放原会话日志，`executorStepsSinceHandoff` 的最大值仍为 130；`seq 870` 的成功 `compress` 结果使 `compactionEpoch` 变为 1；按该状态构建的 runtime-context 重新包含完整活动计划。这只是旧日志 + 新折叠代码的离线验证，不是已修插件在真实模型上的重跑。
 
 ## 配置
 
@@ -89,13 +97,15 @@ autoReview: true
 maxHandoffsPerTurn: 6
 frictionThreshold: 2
 enforcePlannerReadOnly: true
-maxExecutorStepsPerHandoff: 12
+maxExecutorStepsPerHandoff: 24
 returnToPlannerOnUserMessage: true
+plannerAllowedTools: []
 ```
 
 - `autoReview`、`enforcePlannerReadOnly`、`returnToPlannerOnUserMessage`：布尔值。
 - `maxHandoffsPerTurn`、`frictionThreshold`：正整数。
 - `maxExecutorStepsPerHandoff`：非负整数（`0` 表示关闭周期性 Executor 复核）。
+- `plannerAllowedTools`：字符串数组，默认 `[]`；仅精确匹配的工具名可在 Planner 只读护栏下额外放行，不会覆盖已禁止的工具或 shell 参数只读检查。
 
 直接在包内修改 `cordis.patch.yml` 的对应值并重新加载插件即可生效；非法配置会在激活时失败并给出原因。
 
@@ -108,18 +118,18 @@ returnToPlannerOnUserMessage: true
 - 目录刷新对 DSH 0.3.0-rc.4 的 `modelDirectories.catalog.refresh()` 是私有字段耦合：当前版本可用，未来 DSH 若改动会退回只刷新插件面板的路径，原生模型菜单不会同步。
 - 第一版**没有**接入 DSH 的 plan mode，也没有做聊天内时间线、独立设置页或图形化状态面板；GUI 只有模型菜单中的入口与配置 pane。
 - 本插件不发起任何自己的模型 API 请求，但有复核/交接时会正常触发 DSH 的模型步骤；所选模型由 DSH 现有适配器提供，数据去向与费用遵循你的 DSH 配置。
-- 新增的 Planner 只读硬护栏、周期性 Executor 复核、用户中途插话切回 Planner 与 Executor `replan_triggers` 保留逻辑目前仅经本地模拟 Host、单元测试与 jsdom 测试验证，**尚未在真实 DSH 运行时与真实模型上复测**。
+- 新增的 Planner 只读硬护栏、周期性 Executor 复核、用户中途插话切回 Planner 与 Executor `replan_triggers` 保留逻辑，以及 2026-12-20 的重入修复、第三方 `compress` 补偿与 `plannerAllowedTools`，目前仅经本地模拟 Host、单元测试、jsdom 测试与旧日志离线重放验证，**尚未在真实 DSH 运行时与真实模型上复测**。
 
 ## 开发与验证
 
 ```bash
 npm install
 npm run build     # esbuild 打包 src/client -> client.js
-npm test          # node:test；85 项
+npm test          # node:test；88 项
 npm run check     # build + test
 ```
 
-测试包括 bundle manifest / locale / icon、打包后的 Client 模块注册、路由与参数校验、projection 折叠与重放、协议文本、客户端工具函数，以及 `test/fake-dsh.js` 模拟 DSH Host 事件顺序后对插件装配、工具可见性、角色守卫、复核 latch、摩擦回退、turn 重置、压缩失败回滚和卸载清理的集成检查。缓存优化新增了对 `compactionEpoch`、压缩后完整计划重放、压缩前保留 plan 指针但不再重复计划文本的单元与集成断言。本轮审查修复还补了：同一 `request/header` 覆盖多个步骤时的周期复核回归、默认拒绝未知工具、Planner 禁用 PTC `run_code`，以及 shell 参数绕过（`env`、`rg --pre`、`git --output`、`go env -w`、`sort --compress-program`、PowerShell 脚本块和子表达式）的拒绝用例。`test/pane-dom.test.js` 使用 jsdom 挂载真实打包后的 Client，覆盖草稿初始化/跟随、提交流程、暂停状态、目录刷新竞态、初始错误恢复、Tab/Escape 与迟到焦点。模拟 Host 与 jsdom 不替代真实 DSH 运行时验证；2026-12-19 的真机验收记录见 [ACCEPTANCE-20261219.md](ACCEPTANCE-20261219.md)。
+测试包括 bundle manifest / locale / icon、打包后的 Client 模块注册、路由与参数校验、projection 折叠与重放、协议文本、客户端工具函数，以及 `test/fake-dsh.js` 模拟 DSH Host 事件顺序后对插件装配、工具可见性、角色守卫、复核 latch、摩擦回退、turn 重置、压缩失败回滚和卸载清理的集成检查。缓存优化新增了对 `compactionEpoch`、压缩后完整计划重放、压缩前保留 plan 指针但不再重复计划文本的单元与集成断言。本轮审查修复还补了：同一 `request/header` 覆盖多个步骤时的周期复核回归、默认拒绝未知工具、Planner 禁用 PTC `run_code`，以及 shell 参数绕过（`env`、`rg --pre`、`git --output`、`go env -w`、`sort --compress-program`、PowerShell 脚本块和子表达式）的拒绝用例。2026-12-20 又补了 `tools/result` 周期复核触发、`session/event` 发布期间重入写入的模拟守卫、成功/失败 `compress` 的 epoch 断言、`plannerAllowedTools`、`Write-Host` 与复核抽查文案测试。`test/pane-dom.test.js` 使用 jsdom 挂载真实打包后的 Client，覆盖草稿初始化/跟随、提交流程、暂停状态、目录刷新竞态、初始错误恢复、Tab/Escape 与迟到焦点。模拟 Host 与 jsdom 不替代真实 DSH 运行时验证；2026-12-19 的真机验收记录见 [ACCEPTANCE-20261219.md](ACCEPTANCE-20261219.md)。
 
 主要文件：
 

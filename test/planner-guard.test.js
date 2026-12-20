@@ -25,6 +25,7 @@ test('isReadOnlyShellCommand allows safe inspection commands', () => {
     'grep "a > b" file.txt',
     'cat src/plugin.js | head -n 20',
     'Get-ChildItem src',
+    "Write-Host 'ready'",
     'Select-String -Path src\\*.js -Pattern "handoff"',
     'node --version',
     'npm ls',
@@ -142,6 +143,31 @@ test('evaluatePlannerToolAccess guards mutations while allowing read-only and co
   }
   assert.equal(
     evaluatePlannerToolAccess({ name: 'bash', arguments: { command: 'npm test' } })?.info?.code,
+    PLANNER_READ_ONLY_CODE,
+  )
+
+  // Extra third-party/MCP read-only tools are opt-in by exact name. They do
+  // not override DSH's blocked names or the shell argument checks.
+  assert.equal(
+    evaluatePlannerToolAccess({ name: 'mnemon_document_search', arguments: {} })?.info?.code,
+    PLANNER_READ_ONLY_CODE,
+  )
+  assert.equal(
+    evaluatePlannerToolAccess(
+      { name: 'mnemon_document_search', arguments: {} },
+      ['mnemon_document_search'],
+    ),
+    null,
+  )
+  assert.equal(
+    evaluatePlannerToolAccess({ name: 'write', arguments: {} }, ['write'])?.info?.code,
+    PLANNER_READ_ONLY_CODE,
+  )
+  assert.equal(
+    evaluatePlannerToolAccess(
+      { name: 'bash', arguments: { command: 'npm test' } },
+      ['bash'],
+    )?.info?.code,
     PLANNER_READ_ONLY_CODE,
   )
 })

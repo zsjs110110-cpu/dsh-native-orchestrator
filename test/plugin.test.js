@@ -526,6 +526,48 @@ test('enforcePlannerReadOnly: false restores prompt-only agreement', async () =>
   assert.deepEqual(h.warnings(), [])
 })
 
+test('plannerAllowedTools admits named third-party read tools without overriding DSH blocks', async () => {
+  const { h, root } = await boot({
+    plannerAllowedTools: ['mnemon_document_search', 'write', 'bash'],
+  })
+  await enable(h, root)
+  h.requestHeader(root)
+  const reads = { count: 0 }
+  const writes = { count: 0 }
+  const shells = { count: 0 }
+  const unknown = { count: 0 }
+  const disposeRead = registerDummyTool(root, 'mnemon_document_search', reads)
+  const disposeWrite = registerDummyTool(root, 'write', writes)
+  const disposeShell = registerDummyTool(root, 'bash', shells)
+  const disposeUnknown = registerDummyTool(root, 'some_other_mcp_tool', unknown)
+
+  assert.equal((await h.runTool(root, 'mnemon_document_search', { query: 'x' })).ok, true)
+  assert.equal(reads.count, 1)
+
+  const deniedUnknown = await h.runTool(root, 'some_other_mcp_tool', {})
+  assert.equal(deniedUnknown.ok, false)
+  assert.equal(deniedUnknown.error.info?.code, PLANNER_READ_ONLY_CODE)
+  assert.equal(unknown.count, 0)
+
+  const deniedWrite = await h.runTool(root, 'write', { path: 'x.txt' })
+  assert.equal(deniedWrite.ok, false)
+  assert.equal(deniedWrite.error.info?.code, PLANNER_READ_ONLY_CODE)
+  assert.equal(writes.count, 0)
+
+  const deniedShell = await h.runTool(root, 'bash', { command: 'npm test' })
+  assert.equal(deniedShell.ok, false)
+  assert.equal(deniedShell.error.info?.code, PLANNER_READ_ONLY_CODE)
+  assert.equal(shells.count, 0)
+  assert.equal((await h.runTool(root, 'bash', { command: 'git status' })).ok, true)
+  assert.equal(shells.count, 1)
+
+  disposeRead()
+  disposeWrite()
+  disposeShell()
+  disposeUnknown()
+  assert.deepEqual(h.warnings(), [])
+})
+
 test('periodic Executor checkpoint returns to Planner once and rearms after handoff', async () => {
   const { h, root } = await boot({ maxExecutorStepsPerHandoff: 3 })
   await enable(h, root)
@@ -550,13 +592,17 @@ test('periodic Executor checkpoint returns to Planner once and rearms after hand
   h.requestHeader(root)
   assert.equal(h.state(root).executorStepsSinceHandoff, 2)
 
-  // Step 3 with a tool result triggers checkpoint on step/end.
+  // Step 3's tools/result schedules the checkpoint outside session/event,
+  // before the step has ended. DSH forbids appending during event publication,
+  // so the switch cannot wait for step/end.
   assert.equal((await h.runTool(root, 'read', {})).ok, true)
-  h.endStep(root)
   assert.equal(root.injected.length, 1)
   assert.equal(root.injected[0].source.kind, CHECKPOINT_SOURCE)
   assert.deepEqual(h.state(root).pending, PLANNER)
   assert.match(contextOf(root), /reviewing: yes/)
+  h.endStep(root)
+  assert.equal(h.state(root).executorStepsSinceHandoff, 3)
+  assert.deepEqual(h.state(root).pending, PLANNER)
 
   // Repeated step/end does not double-inject.
   h.endStep(root)
@@ -646,6 +692,9 @@ test('a new user turn restarts on Planner and resets per-turn orchestration stat
   assert.equal(h.state(root).handoffCount, 1)
 
   h.startTurn(root)
+  // DSH claims the new turn's user message before reading the selection.
+  // Our sync point is agent/inbox/claimed, not a session/event append.
+  h.claimUserMessage(root)
   let state = h.state(root)
   assert.equal(state.activePlan, null)
   assert.equal(state.handoffCount, 0)
@@ -678,6 +727,9 @@ test('a model switch compaction failure halts, rolls back, and can be re-enabled
       error: { code: 'MODEL_SWITCH_COMPACTION_FAILED', message: 'compaction failed' },
     },
   })
+  // The rollback model selection is deferred until session/event publication
+  // unwinds, because a Session cannot append reentrantly during that dispatch.
+  await Promise.resolve()
 
   let state = h.state(root)
   assert.equal(state.halted, true)

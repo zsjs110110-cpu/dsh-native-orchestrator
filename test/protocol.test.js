@@ -110,6 +110,22 @@ test('a later compaction restores the full plan, triggers and skip-review flag',
   assert.equal(context.includes('active_plan: see the latest'), false)
 })
 
+test('a successful third-party compress call restores the full plan for the next review', () => {
+  const raw = applyAll(enabledState(), [
+    { type: 'tool/call', data: { callId: 'cmp1', name: 'compress', arguments: '{}' } },
+    {
+      type: 'tool/result',
+      data: { message: { toolCallId: 'cmp1', isError: false, content: [] } },
+    },
+  ])
+  assert.equal(raw.compactionEpoch, 1)
+  assert.equal(shouldEchoActivePlan(raw), true)
+  const context = buildOrchestratorContext(raw, CONFIG)
+  assert.match(context, /active_plan:\n1\. Inspect the failing test\./)
+  assert.match(context, /replan_triggers:\n- API shape differs/)
+  assert.equal(context.includes('active_plan: see the latest'), false)
+})
+
 test('plan echo is needed only after a compaction newer than the accepted plan', () => {
   assert.equal(shouldEchoActivePlan(initialOrchestratorState()), false)
   const acceptedAtEpochOne = {
@@ -163,6 +179,9 @@ test('review and friction injection text is explicit and names the allowed tool'
   assert.match(review, new RegExp(TOOL_HANDOFF))
   assert.match(review, new RegExp(TOOL_REPLAN))
   assert.match(review, /review the result/i)
+  assert.match(review, /summary or a compressed excerpt/i)
+  assert.match(review, /read-only spot check/i)
+  assert.match(review, /read_image/)
 
   const friction = buildFrictionMessage(3, 2)
   assert.match(friction, /3 times in a row/)

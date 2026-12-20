@@ -125,6 +125,7 @@ export function buildReviewMessage() {
   return [
     'The Executor has stopped working on the active plan.',
     'As Planner, review the result against that plan and the available evidence.',
+    'Do not pass based only on the Executor\'s summary or a compressed excerpt: first do at least one read-only spot check of a key deliverable or objective proof (for example read a critical file or quoted test output; for visual work, inspect the final screenshot with read_image).',
     `If the work is complete and verified, give the user the final answer now. If gaps remain, call ${TOOL_HANDOFF} with a concise revised plan. Do not call ${TOOL_REPLAN}.`,
   ].join(' ')
 }

@@ -330,7 +330,7 @@ export async function apply(ctx, rawConfig) {
     if (exec?.agent != null && exec.agent !== agent) return null
     const state = stateOf(agent)
     if (!isPlannerGuardedStep(state)) return null
-    return evaluatePlannerToolAccess(exec)
+    return evaluatePlannerToolAccess(exec, config.plannerAllowedTools)
   }
 
   function handleInboxClaimed(agent, record, payload) {
@@ -358,9 +358,9 @@ export async function apply(ctx, rawConfig) {
         record.reviewPending = false
         record.checkpointPending = false
         record.resetCommandId = null
-        if (state.enabled && !state.halted && nextRoleOf(state) === 'executor') {
-          trySelect(agent, state.planner, 'turn/start reset to Planner')
-        }
+        // Do not switch models here: session/event is published while the
+        // SessionStore forbids reentrant appends. A new turn's user message is
+        // handled in handleInboxClaimed, before its first model selection is read.
       } else if (event?.type === 'turn/end') {
         record.frictionLatched = false
         record.reviewPending = false
@@ -371,37 +371,19 @@ export async function apply(ctx, rawConfig) {
           && failure?.code === 'MODEL_SWITCH_COMPACTION_FAILED'
           && state.lastUsed != null
         ) {
-          trySelect(agent, state.lastUsed, 'turn/end rollback after a failed model switch')
-        }
-      } else if (event?.type === 'step/end') {
-        if (
-          config.maxExecutorStepsPerHandoff > 0
-          && isOrchestratorActive(state)
-          && lastRoleOf(state) === 'executor'
-          && nextRoleOf(state) === 'executor'
-          && state.executorStepsSinceHandoff >= config.maxExecutorStepsPerHandoff
-          && !state.checkpointLatch
-          && !record.checkpointPending
-        ) {
-          record.checkpointPending = true
-          if (!trySelect(agent, state.planner, 'executor step checkpoint returned to Planner')) {
-            record.checkpointPending = false
-          } else {
+          // turn/end is a session/event publication. Model selection appends
+          // a session event, which the SessionStore forbids here; defer the
+          // rollback until the publication call stack has unwound.
+          const rollback = state.lastUsed
+          queueMicrotask(() => {
+            if (record.disposed) return
             try {
-              agent.inject(
-                makeUserMessage(
-                  buildCheckpointMessage(
-                    state.executorStepsSinceHandoff,
-                    config.maxExecutorStepsPerHandoff,
-                  ),
-                  CHECKPOINT_SOURCE,
-                ),
-              )
+              if (!stateOf(agent).halted) return
+              trySelect(agent, rollback, 'turn/end rollback after a failed model switch')
             } catch (error) {
-              record.checkpointPending = false
-              warn('could not inject the executor checkpoint notice', error)
+              warn('turn/end rollback failed', error)
             }
-          }
+          })
         }
       } else if (event?.type === 'user/message') {
         const kind = event.data?.source?.kind
@@ -444,6 +426,43 @@ export async function apply(ctx, rawConfig) {
     }
   }
 
+  function maybeScheduleExecutorCheckpoint(agent, record, exec, state) {
+    if (config.maxExecutorStepsPerHandoff <= 0) return false
+    if (exec?.name === TOOL_HANDOFF || exec?.name === TOOL_REPLAN) return false
+    if (record.checkpointPending || state.checkpointLatch) return false
+    if (!isOrchestratorActive(state)) return false
+    if (lastRoleOf(state) !== 'executor' || nextRoleOf(state) !== 'executor') return false
+    // tools/result fires before the durable tool/result append, so a false
+    // scratch bit means this is the first tool result of the current step.
+    if (state.executorStepHadToolResult) return false
+    const completed = state.executorStepsSinceHandoff + 1
+    if (completed < config.maxExecutorStepsPerHandoff) return false
+
+    // IMPORTANT: tools/result is outside the SessionStore's publication
+    // window. Switching from a session/event listener calls session.append
+    // reentrantly and fails ("cannot reenter while another append is being
+    // published"), which is why periodic checkpoints must be scheduled here,
+    // before the step ends rather than during its step/end event.
+    record.checkpointPending = true
+    if (!trySelect(agent, state.planner, 'executor step checkpoint returned to Planner')) {
+      record.checkpointPending = false
+      return false
+    }
+    try {
+      agent.inject(
+        makeUserMessage(
+          buildCheckpointMessage(completed, config.maxExecutorStepsPerHandoff),
+          CHECKPOINT_SOURCE,
+        ),
+      )
+    } catch (error) {
+      record.checkpointPending = false
+      warn('could not inject the executor checkpoint notice', error)
+      return false
+    }
+    return true
+  }
+
   function handleToolResult(agent, record, exec, result) {
     if (record.disposed) return
     if (exec?.agent != null && exec.agent !== agent) return
@@ -453,6 +472,8 @@ export async function apply(ctx, rawConfig) {
         record.frictionLatched = false
         return
       }
+
+      if (maybeScheduleExecutorCheckpoint(agent, record, exec, state)) return
 
       const failed = result?.isError === true
       if (!failed) {

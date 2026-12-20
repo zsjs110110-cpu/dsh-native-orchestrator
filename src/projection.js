@@ -5,6 +5,7 @@ import {
   FRICTION_SOURCE,
   PLANNER_READ_ONLY_CODE,
   REVIEW_SOURCE,
+  TOOL_COMPRESS,
   TOOL_HANDOFF,
   TOOL_REPLAN,
   normalizeSelection,
@@ -14,7 +15,7 @@ import {
 import { normalizeHandoffArgs } from './tool-args.js'
 
 export const PROJECTION_KEY = 'orchestrator'
-export const STATE_VERSION = 5
+export const STATE_VERSION = 6
 
 const routeSchema = z.union([
   z.null(),
@@ -48,7 +49,7 @@ const pendingCommandSchema = z.union([
 
 const pendingCallSchema = z.object({
   callId: z.string(),
-  name: z.enum([TOOL_HANDOFF, TOOL_REPLAN]),
+  name: z.enum([TOOL_HANDOFF, TOOL_REPLAN, TOOL_COMPRESS]),
   plan: z.string().optional(),
   replanTriggers: z.array(z.string()).optional(),
   skipReview: z.boolean().optional(),
@@ -311,6 +312,12 @@ export function applyOrchestratorEvent(state, event) {
         }
       } else if (data.name === TOOL_REPLAN) {
         call = { callId: data.callId, name: TOOL_REPLAN }
+      } else if (data.name === TOOL_COMPRESS) {
+        // A successful `compress` call (for example from billion-context) can
+        // hide the handoff call in its summary without writing a DSH
+        // compaction event. Remember the call so its result can advance the
+        // same plan-replay epoch as native compaction.
+        call = { callId: data.callId, name: TOOL_COMPRESS }
       } else {
         return state
       }
@@ -372,6 +379,14 @@ export function applyOrchestratorEvent(state, event) {
         }
       }
 
+      if (call?.name === TOOL_COMPRESS) {
+        // Third-party history compression does not emit DSH
+        // compaction/summary or compaction/prune. Treat a successful
+        // compress call as a compaction boundary so the next context snapshot
+        // restores the full active plan instead of leaving Planner blind.
+        next = { ...next, compactionEpoch: state.compactionEpoch + 1 }
+      }
+
       next = { ...next, consecutiveErrorResults: 0 }
       markExecutorStep()
       return next
@@ -411,7 +426,6 @@ export function applyOrchestratorEvent(state, event) {
         && !state.halted
         && state.executorStepHadToolResult === true
         && lastRoleOf(state) === 'executor'
-        && nextRoleOf(state) === 'executor'
       ) {
         next = { ...next, executorStepsSinceHandoff: state.executorStepsSinceHandoff + 1 }
       }

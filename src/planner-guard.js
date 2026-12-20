@@ -90,6 +90,7 @@ const READ_ONLY_POWERSHELL_CMDLETS = new Set([
   'format-table', 'ft',
   'format-list', 'fl',
   'out-string',
+  'write-host',
   'test-path',
   'resolve-path',
   'get-command', 'gcm',
@@ -593,7 +594,7 @@ function makeDenial(toolName, detail) {
  * Evaluate whether a tool call is permitted during a guarded Planner step.
  * Returns null if allowed, or { reason, info } if denied.
  */
-export function evaluatePlannerToolAccess(exec) {
+export function evaluatePlannerToolAccess(exec, allowedTools = []) {
   const name = String(exec?.name ?? '')
   if (!name) return null
   if (name === TOOL_HANDOFF || name === TOOL_REPLAN) return null
@@ -615,5 +616,6 @@ export function evaluatePlannerToolAccess(exec) {
   }
 
   if (READ_ONLY_TOOL_NAMES.has(name)) return null
+  if (Array.isArray(allowedTools) && allowedTools.includes(name)) return null
   return makeDenial(name, 'tool is not in the Planner read-only allowlist')
 }

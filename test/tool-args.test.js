@@ -53,8 +53,9 @@ test('config defaults apply and invalid config fails', () => {
     maxHandoffsPerTurn: 6,
     frictionThreshold: 2,
     enforcePlannerReadOnly: true,
-    maxExecutorStepsPerHandoff: 12,
+    maxExecutorStepsPerHandoff: 24,
     returnToPlannerOnUserMessage: true,
+    plannerAllowedTools: [],
   })
   assert.deepEqual(normalizeConfig({
     autoReview: false,
@@ -63,6 +64,7 @@ test('config defaults apply and invalid config fails', () => {
     enforcePlannerReadOnly: false,
     maxExecutorStepsPerHandoff: 0,
     returnToPlannerOnUserMessage: false,
+    plannerAllowedTools: [' mnemon_document_search ', 'mnemon_recall', 'mnemon_recall'],
     futureKey: 'ignored',
   }), {
     autoReview: false,
@@ -71,7 +73,9 @@ test('config defaults apply and invalid config fails', () => {
     enforcePlannerReadOnly: false,
     maxExecutorStepsPerHandoff: 0,
     returnToPlannerOnUserMessage: false,
+    plannerAllowedTools: ['mnemon_document_search', 'mnemon_recall'],
   })
+  assert.deepEqual(normalizeConfig({ plannerAllowedTools: [] }).plannerAllowedTools, [])
   assert.throws(() => normalizeConfig({ autoReview: 'yes' }))
   assert.throws(() => normalizeConfig({ maxHandoffsPerTurn: 0 }))
   assert.throws(() => normalizeConfig({ frictionThreshold: 1.5 }))
@@ -79,5 +83,8 @@ test('config defaults apply and invalid config fails', () => {
   assert.throws(() => normalizeConfig({ maxExecutorStepsPerHandoff: -1 }))
   assert.throws(() => normalizeConfig({ maxExecutorStepsPerHandoff: 2.5 }))
   assert.throws(() => normalizeConfig({ returnToPlannerOnUserMessage: 1 }))
+  assert.throws(() => normalizeConfig({ plannerAllowedTools: 'mnemon_document_search' }))
+  assert.throws(() => normalizeConfig({ plannerAllowedTools: [''] }))
+  assert.throws(() => normalizeConfig({ plannerAllowedTools: [1] }))
   assert.throws(() => normalizeConfig([]))
 })

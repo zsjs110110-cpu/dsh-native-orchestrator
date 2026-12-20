@@ -163,6 +163,7 @@ export function createHarness(options = {}) {
   let commandSeq = 0
   let callSeq = 0
   let turnSeq = 0
+  let publishingSessionEvent = false
   const rootBus = new Map()
   const rootEffects = []
   const rootEffect = makeEffect(rootEffects)
@@ -178,10 +179,18 @@ export function createHarness(options = {}) {
 
   function append(agent, type, data) {
     if (!agent) throw new Error('append requires an agent')
+    if (publishingSessionEvent) {
+      throw new Error('session append cannot reenter while another append is being published')
+    }
     const session = agent.session
     const event = { type, data, seq: session.seq++ }
     states.set(session, projection.apply(ensureState(session), event))
-    emit(agent._internal.bus, 'session/event', session, event)
+    publishingSessionEvent = true
+    try {
+      emit(agent._internal.bus, 'session/event', session, event)
+    } finally {
+      publishingSessionEvent = false
+    }
     return event
   }
 

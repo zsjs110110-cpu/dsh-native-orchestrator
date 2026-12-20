@@ -1,6 +1,7 @@
 export const COMMAND_NAME = 'orchestrator'
 export const TOOL_HANDOFF = 'orchestrator_handoff'
 export const TOOL_REPLAN = 'orchestrator_replan'
+export const TOOL_COMPRESS = 'compress'
 export const REVIEW_SOURCE = 'orchestrator:review'
 export const FRICTION_SOURCE = 'orchestrator:friction'
 export const CHECKPOINT_SOURCE = 'orchestrator:checkpoint'

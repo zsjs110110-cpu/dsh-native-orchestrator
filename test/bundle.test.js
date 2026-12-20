@@ -37,7 +37,7 @@ test('the bundle manifest points at its patch, client and display resources', as
   assert.match(patch, /^\s+maxHandoffsPerTurn: 6\s*$/m)
   assert.match(patch, /^\s+frictionThreshold: 2\s*$/m)
   assert.match(patch, /^\s+enforcePlannerReadOnly: true\s*$/m)
-  assert.match(patch, /^\s+maxExecutorStepsPerHandoff: 12\s*$/m)
+  assert.match(patch, /^\s+maxExecutorStepsPerHandoff: 24\s*$/m)
   assert.match(patch, /^\s+returnToPlannerOnUserMessage: true\s*$/m)
 
   const entry = await readFile(join(root, 'index.js'), 'utf8')

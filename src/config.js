@@ -3,8 +3,9 @@ export const DEFAULT_CONFIG = Object.freeze({
   maxHandoffsPerTurn: 6,
   frictionThreshold: 2,
   enforcePlannerReadOnly: true,
-  maxExecutorStepsPerHandoff: 12,
+  maxExecutorStepsPerHandoff: 24,
   returnToPlannerOnUserMessage: true,
+  plannerAllowedTools: Object.freeze([]),
 })
 
 function positiveInteger(value, name) {
@@ -26,6 +27,21 @@ function booleanFlag(value, name) {
     throw new Error(`orchestrator config: ${name} must be a boolean`)
   }
   return value
+}
+
+function toolNameList(value, name) {
+  if (!Array.isArray(value)) {
+    throw new Error(`orchestrator config: ${name} must be an array of non-empty strings`)
+  }
+  const names = []
+  for (const item of value) {
+    if (typeof item !== 'string' || item.trim() === '') {
+      throw new Error(`orchestrator config: ${name} must be an array of non-empty strings`)
+    }
+    const toolName = item.trim()
+    if (!names.includes(toolName)) names.push(toolName)
+  }
+  return Object.freeze(names)
 }
 
 /**
@@ -58,6 +74,10 @@ export function normalizeConfig(raw) {
     returnToPlannerOnUserMessage: booleanFlag(
       raw.returnToPlannerOnUserMessage ?? DEFAULT_CONFIG.returnToPlannerOnUserMessage,
       'returnToPlannerOnUserMessage',
+    ),
+    plannerAllowedTools: toolNameList(
+      raw.plannerAllowedTools ?? DEFAULT_CONFIG.plannerAllowedTools,
+      'plannerAllowedTools',
     ),
   })
 }

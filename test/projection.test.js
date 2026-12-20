@@ -18,6 +18,7 @@ import {
   TOOL_HANDOFF,
   TOOL_REPLAN,
 } from '../src/routes.js'
+import { shouldEchoActivePlan } from '../src/protocol.js'
 
 const CONFIG = Object.freeze({
   autoReview: true,
@@ -134,7 +135,7 @@ test('initial state is off, empty and safe to expose', () => {
   })
   assert.deepEqual(projection.wire.viewSchema.parse(viewOf(state)), viewOf(state))
   assert.deepEqual(projection.stateSchema.parse(state), state)
-  assert.equal(STATE_VERSION, 5)
+  assert.equal(STATE_VERSION, 6)
   assert.equal(state.compactionEpoch, 0)
   assert.equal(state.executorStepsSinceHandoff, 0)
   assert.equal(state.checkpointLatch, false)
@@ -535,6 +536,27 @@ test('an invalid handoff call is tracked until its failed result without publish
   assert.equal(done.activePlan, null)
   assert.equal(done.handoffCount, 0)
   assert.equal(done.consecutiveErrorResults, 0)
+})
+
+test('a successful third-party compress call advances the plan-replay epoch', () => {
+  let state = withPlannerHeader(enabled())
+  state = withHandoff(state, 'h1')
+  assert.equal(shouldEchoActivePlan(state), false)
+
+  const call = toolCall('compress-1', 'compress', { content: 'summary' })
+  state = applyOrchestratorEvent(state, call)
+  assert.deepEqual(state.pendingCalls, [{ callId: 'compress-1', name: 'compress' }])
+  state = applyOrchestratorEvent(state, toolResult('compress-1'))
+  assert.equal(state.compactionEpoch, 1)
+  assert.equal(state.pendingCalls.length, 0)
+  assert.equal(shouldEchoActivePlan(state), true)
+
+  // A failed compress call did not fold any history and must not spend the
+  // plan-replay epoch.
+  state = applyOrchestratorEvent(state, toolCall('compress-2', 'compress', { content: 'summary' }))
+  state = applyOrchestratorEvent(state, toolResult('compress-2', true))
+  assert.equal(state.compactionEpoch, 1)
+  assert.equal(state.pendingCalls.length, 0)
 })
 
 test('incremental folding, full replay, fork-prefix replay and noisy replay agree', () => {

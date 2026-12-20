@@ -1,6 +1,6 @@
 # DSH 原生 Orchestrator 设计方案（含模型选择器 GUI）
 
-- 状态：**方案 rev2；已按本案实现 v0.1.0**（2026-12-19：Host、Client、测试、Desktop profile 部署与真机验收 PASS；验收代码 `8822afc`，`main` 文档提交 `82dd39f`。缓存优化随后合入 `main`（`391a6a3`），尚未重新做真机复测）
+- 状态：**方案 rev2；已按本案实现 v0.1.0**（2026-12-19：Host、Client、测试、Desktop profile 部署与真机验收 PASS；验收代码 `8822afc`，`main` 文档提交 `82dd39f`。缓存优化随后合入 `main`（`391a6a3`），尚未重新做真机复测。2026-12-20 又按实际会话证据修复周期复核重入写入、第三方 `compress` 补偿等，`stateVersion` 升至 6；尚未重装、重载或真机复测）
 - 审计：`AUDIT-20261219.md`（Qwen，2026-12-19）；本版逐条核对、修订后的设计。
 - 日期：2026-12-19
 - 目标：DeepSeek Harness（DSH）0.3.0-rc.4，Desktop profile
@@ -121,7 +121,7 @@ Antigravity 官方把这种模式叫 **Orchestrator**：Planner 负责探索、�
 
 正常路径：
 
-1. 新用户消息到达；会话以 Planner 开始（若上一回合结束在 Executor 或异常未收尾，`turn/start` 的 live 监听器把下一步切回 Planner；`halted` 除外）。
+1. 新用户消息到达；会话以 Planner 开始（若上一回合结束在 Executor 或异常未收尾，`agent/inbox/claimed` 的 live 监听器会在该消息被认领、下一步读取模型前把下一步切回 Planner；`halted` 或 `returnToPlannerOnUserMessage: false` 除外）。不能在 `session/event` 的 `turn/start` 里做这件事（DSH 禁止事件发布期间重入 append）。
 2. Planner 读上下文，决定：
    - 纯问答、审查、澄清问题 → 直接回复，回合结束；
    - 需要动手 → 调用 `orchestrator_handoff` 写计划。
@@ -140,7 +140,9 @@ Antigravity 官方把这种模式叫 **Orchestrator**：Planner 负责探索、�
 
 以后若要让非零退出也成为可回放信号，可用 `tools/post-execute` 读活体 `value.exitCode`，以 `additionalContexts` 写一条带插件 source kind 的 `user/message`；这会给失败命令增加上下文，还要定义哪些退出码算失败、如何重置计数，因此不放进 v1。
 
-用户中途插话时，消息给当前角色看到，不自动触发换人。若需要重新规划，由 Executor 调用 `replan`；或者在下一回合使用 `/orchestrator on` 重新开始。第一版不做“用户一说话就清零计划”这种过度反应。
+用户中途插话时，PR #1 起默认 `returnToPlannerOnUserMessage: true`：在 `agent/inbox/claimed` 识别到真实 `user` source 且下一步本应是 Executor 时，立即把下一步切回 Planner；不清零计划与交接计数，也不使用 `session/event`。复核、摩擦等非 `user` source 不会触发这条路径。Executor 仍可主动 `replan`，或由 Planner 结合新消息重新规划。
+
+PR #1 起还加入了两条默认开启的路径：**周期性 Executor 复核**（`maxExecutorStepsPerHandoff`，默认值在 2026-12-20 由 12 调为 24；达到阈值时从 Executor 切回 Planner，并注入 `source.kind = orchestrator:checkpoint` 的复核提示）与 **Planner 只读硬护栏**（`enforcePlannerReadOnly`；通过 `tools/pre-execute` 与 `agent.ctx.tools.guard()` 拦截写操作、未知工具与不能通过只读校验的 shell）。只读工具按工具名白名单判断；`plannerAllowedTools` 可按精确名字扩展它（如第三方只读工具 `mnemon_document_search`），但不能绕过禁止列表、`str_replace_editor` 或 shell 参数检查。护栏不是 OS 沙箱。
 
 ### 5.1 换模型不是免费动作：DSH 的换模型压缩门（B1）
 
@@ -217,7 +219,7 @@ DSH 的内建 `installModelSelection` 在 provider/model 改变时已经自动�
 - 不在 Planner/Executor 之间切换工具 schema：两个控制工具在 active 期间一直可见，分阶段靠提示词和工具自己的状态校验；进入 `suspended` / `halted` 才整组移除。每次工具可见性变化，DSH 会自动追加 `developer/message` 的 tool-addition / tool-removal 通知——这是原生副作用，不由插件控制。因此启用、暂停、恢复都会在对话里留下一条工具变化消息，验收和 UI 不能假装没有。
 - 启用/禁用会改变提示词和工具集，接受这次缓存影响；换模型或换 provider 也可能让 provider 端缓存失效。这是这套模式的固有成本。另见 §5.1 的额外摘要调用。
 - DSH 的上下文压缩**不会压缩或重建 system prompt**。它追加 `compaction/summary` 和替换用的 `user/message`，让已保留的 runtime-context 快照被遮蔽；下一次 preStep 的运行时上下文投影会重新发一份完整快照。由于 `compactionEpoch` 已递增（见下），这份快照会恢复来自 projection 的当前活动计划与触发条件。不需要插件自己监听压缩或改历史。
-- **缓存优化（原合入 `main`，`391a6a3`；PR #1 后复核）**：DSH 的 `RuntimeContextProjection` 只在 context sections 与上次快照不相等时才追加新快照；本插件配合这一点，再做三件事。① **计划延迟重放（lazy plan echo）**：未压缩时状态块只写 `role`、`handoff_budget` 和一行指向最新成功 `orchestrator_handoff` 调用的 `active_plan` 指针，不再把计划全文复制进每次快照；对 Executor 仍保留简短的 `replan_triggers` 以防轻量模型忘记交回条件，交接调用本身仍在对话历史里。projection 增加单调递增的 `compactionEpoch`，活动计划记录接受时的 `activePlan.epoch`（PR #1 后 `stateVersion 5`）。`compaction/summary` 或 `compaction/prune` 使 `compactionEpoch` 增长，下一次 `buildOrchestratorContext` 在 `compactionEpoch > activePlan.epoch` 时恢复完整的 `active_plan`、`replan_triggers`、`skip_review` —— 即使交接调用已被摘要遮蔽，新旧计划仍有完整依据。若计划是在旧压缩之后接受的，则其 `epoch` 等于当前值，仍走指针路径。② **收紧静态文本**：`PROTOCOL_TEXT` 从 1991 字符缩到 1685 字符（guard off 为 1678；关闭周期复核为 1651），两个控制工具的描述与参数说明也同步去重；这些文本在两个模型中各只需一次前缀预填充。③ **减少无价值切回**：协议明确要求 Planner 只对“低风险、完全明确、有客观检查的机械改动”设置 `skip_review: true`，其它情况保持复核；默认仍开启自动复核，是否跳过仍由 Planner 判断，不降低默认安全阈值。
+- **缓存优化（原合入 `main`，`391a6a3`；PR #1 后复核）**：DSH 的 `RuntimeContextProjection` 只在 context sections 与上次快照不相等时才追加新快照；本插件配合这一点，再做三件事。① **计划延迟重放（lazy plan echo）**：未压缩时状态块只写 `role`、`handoff_budget` 和一行指向最新成功 `orchestrator_handoff` 调用的 `active_plan` 指针，不再把计划全文复制进每次快照；对 Executor 仍保留简短的 `replan_triggers` 以防轻量模型忘记交回条件，交接调用本身仍在对话历史里。projection 增加单调递增的 `compactionEpoch`，活动计划记录接受时的 `activePlan.epoch`（2026-12-20 起 `stateVersion 6`）。`compaction/summary` 或 `compaction/prune` 使 `compactionEpoch` 增长，下一次 `buildOrchestratorContext` 在 `compactionEpoch > activePlan.epoch` 时恢复完整的 `active_plan`、`replan_triggers`、`skip_review` —— 即使交接调用已被摘要遮蔽，新旧计划仍有完整依据。若计划是在旧压缩之后接受的，则其 `epoch` 等于当前值，仍走指针路径。第三方 `compress` 工具成功返回时也推进 `compactionEpoch`（它不会写 DSH compaction 事件）。② **收紧静态文本**：`PROTOCOL_TEXT` 从 1991 字符缩到 1685 字符（guard off 为 1678；关闭周期复核为 1651），两个控制工具的描述与参数说明也同步去重；这些文本在两个模型中各只需一次前缀预填充。③ **减少无价值切回**：协议明确要求 Planner 只对“低风险、完全明确、有客观检查的机械改动”设置 `skip_review: true`，其它情况保持复核；默认仍开启自动复核，是否跳过仍由 Planner 判断，不降低默认安全阈值。
 - 离线重放已验收会话 `session-4e164448-1201-49b2-a04d-7f02c0327d98` 的日志（原日志无 compaction 事件；使用 PR #1 修复后的代码），6 份 runtime-context 中 `<orchestrator_state>` 状态块合计从 **3445 → 1287 字符**（−2158，−62.6%）；四份带计划的快照从 817/816/790/804 字符降到 342/181/350/196 字符。这是状态块字符数的离线对照，不含 DSH 其它上下文，也不是 token 计费或真机缓存命中率。协议与工具文本的缩短同样是前缀字节数，不代表可共享 provider 缓存：每次跨模型/跨 provider 仍需重新预填充（见第 5.1、本节前文）。
 - runtime context 快照语义上被新版本取代后不会从历史里删除。未压缩时活动计划全文仍保留在 handoff 工具调用参数中（每份一次）；发生压缩后，完整计划会在下一份快照中重放。每回合仍最多 `maxHandoffsPerTurn`（默认 6）次交接，但不再固定按每次交接复制一份计划全文；计划、摘要和触发条件仍应写短。
 
@@ -242,9 +244,9 @@ folding 的输入（全部是已有事件）：
 | `turn/end` | `reason.kind === 'error'` 且 `reason.error.code === 'MODEL_SWITCH_COMPACTION_FAILED'` → `halted`；由下一次成功的 `/orchestrator on` 或 `/off` 清除。 |
 | `compaction/summary`、`compaction/prune` | `compactionEpoch += 1`，保留 activePlan 及其 `epoch`；下一步 runtime context 会在 `compactionEpoch > activePlan.epoch` 时重放完整计划。其它压缩事件不改变状态。 |
 
-主要状态字段：`enabled`、`planner`、`executor`、`activePlan`（含 `epoch`）、`compactionEpoch`、`handoffCount`、`executorStepsSinceHandoff`、`consecutiveErrorResults`、`reviewLatch`、`frictionLatch`、`checkpointLatch`、`halted`，以及用于推导角色的 `pending` / `lastUsed` 和单步折叠位 `executorStepHadToolResult`。`STATE_VERSION` 为 5。角色本身仍是推导值，不存成独立 phase。不注册新的事件类型，不用审计用的 plugin record，不写自己的 JSON 文件。
+主要状态字段：`enabled`、`planner`、`executor`、`activePlan`（含 `epoch`）、`compactionEpoch`、`handoffCount`、`executorStepsSinceHandoff`、`consecutiveErrorResults`、`reviewLatch`、`frictionLatch`、`checkpointLatch`、`halted`，以及用于推导角色的 `pending` / `lastUsed` 和单步折叠位 `executorStepHadToolResult`。`STATE_VERSION` 为 6（`pendingCalls` 可暂存 `compress` 调用，成功返回推进 `compactionEpoch`）。角色本身仍是推导值，不存成独立 phase。不注册新的事件类型，不用审计用的 plugin record，不写自己的 JSON 文件。
 
-**动作在 projection 外面**。新增一个 live `session/event` 监听 `turn/start`：若 enabled、未 halted、且 nextRole 是 executor（上一回合未正常收尾），同步调用 `agent.model.select(planner)`。这个事件在 `agent-loop` 首次 `model.current()` 之前发生，赶得上下一步的 preStep；错误、取消、preStep reject 这些不经过 `agent/turn-stopping` 的路径也由它兜底。上一版把“必要时设回 Planner”写在 projection 的 `turn/start` 行，是错的（审计 G2）。
+**动作在 projection 外面**。新回合若上一回合异常停在 Executor，则 `agent/inbox/claimed` 的 live 监听在消息被认领后、`agent-loop` 读取 `model.current()` 之前把下一步切到 Planner（受 `returnToPlannerOnUserMessage` 控制）。不能在 `session/event` 的 `turn/start` 里调用 `agent.model.select()`：DSH 的 `SessionStore` 在发布事件期间禁止重入 append（旧实现会抛 `session append cannot reenter while another append is being published`）。同理，`turn/end` 的失败回滚通过 `queueMicrotask` 等发布栈退出后再 select。
 
 瞬时重入保护（同一批多个 `tools/result` 等）只放内存；消息被 accepted 后，durable latch 以日志中的 source kind 为准。重启后不能凭丢失的内存 latch 推断“没触发过”。GUI 的启用、关闭、应用路由走 `/orchestrator` 命令，仍由同一批 `command/*` 事件驱动，不增加状态来源；Client 只是这个 projection 的另一个读者。
 
@@ -260,7 +262,7 @@ Fork 继承会话前缀，因此默认继承启用状态、路由、当前计划
 | 下一步注入说明而不唤醒 | `agent.inject()`：用于工具结果触发的摩擦交回 |
 | 正在停止的 turn 继续保持开启 | `agent/turn-stopping` 中 `agent.steer()`：用于自动复核 |
 | 工具错误兜底 | 同步 `tools/result` 中计数，达阈值时 `select` + `inject`；`tools/post-execute` 的 `additionalContexts` 只是未来非零退出方案的候选，不是时序所需 |
-| 新回合及失败兜底 | live `session/event` 监听 `turn/start`（在 preStep 前 `select(planner)`）与 `turn/end`（识别 `MODEL_SWITCH_COMPACTION_FAILED`，回退 `lastUsed` 并置 halted） |
+| 新回合及失败兜底 | `agent/inbox/claimed` 监听真实 `user` 消息（在 preStep 前 `select(planner)`，默认开启）；`turn/end` 识别 `MODEL_SWITCH_COMPACTION_FAILED` 后用 `queueMicrotask` 回退 `lastUsed`；均不在 `session/event` 发布期内写 session |
 | 模型切换校验 | `ctx.llm.resolveModelInfo()`，检查两条路由都声明 `contextWindow` |
 | 工具可见性 | `agent.ctx.tools.register()` 注册；离开 active（暂停、off、halted）时 dispose，回来再注册。DSH 会自动追加 `developer/message` 的 tool-addition / tool-removal |
 | 派生状态 | `ctx.sessionProjections`，不使用新增 session 事件 |
@@ -272,10 +274,10 @@ Fork 继承会话前缀，因此默认继承启用状态、路由、当前计划
 三个容易踩空的接入约束：
 
 - `/orchestrator` **必须全局注册**，不能挂在 `agent.ctx` 下——否则还没有启用的会话根本输入不了这个命令。全局的代价是它会出现在所有会话/子代理的命令列表；handler 用 root agent 判断拒绝非目标调用，投影也只处理该会话。**不能设 `recordInput: false`**，否则 `command/run.args` 缺失，重启后的路由无法恢复。命令事件里的 `args` 是 verbatim rawInput，只需解析插件自己的参数语法；事件已是结构化字段，不需要重切整条命令行。
-- 工具可见性用 `agent.ctx.tools.register()` 的 disposer 做，不用 `tools/pre-execute` 的启发式读写拦截。停用/启用工具会让 DSH 自己追加工具变更的 `developer/message`，这不属于插件可省略的消息。
-- 自定义的 `user/message` source 要按 `MessageSourceMap` 做声明合并（至少 `orchestrator:review`、`orchestrator:friction`）；`source.kind` 必须是非空字符串。项目只看自己这些 kind，不把其他插件的 source 当 latch。
+- 工具可见性用 `agent.ctx.tools.register()` 的 disposer 做；PR #1 的只读护栏另走 `tools/pre-execute` + `guard()`，不属于常驻工具可见性控制。停用/启用工具会让 DSH 自己追加工具变更的 `developer/message`，这不属于插件可省略的消息。
+- 自定义的 `user/message` source 要按 `MessageSourceMap` 做声明合并（至少 `orchestrator:review`、`orchestrator:friction`、`orchestrator:checkpoint`）；`source.kind` 必须是非空字符串。项目只看自己这些 kind，不把其他插件的 source 当 latch。
 
-不使用 `tools/pre-execute` 的启发式读写拦截；不联动 plan mode；不拦截或改写用户消息；不创建子代理。编排只作用于启用它的那一个顶层的 agent/session，不向子代理继承。
+PR #1 起用 `tools/pre-execute` + `agent.ctx.tools.guard()` 做 Planner 只读护栏（工具名/参数白名单，不是猜测写操作）；不联动 plan mode；不拦截或改写用户消息；不创建子代理。编排只作用于启用它的那一个顶层的 agent/session，不向子代理继承。
 
 DSH 自带的实验性 `dsh-experimental-auto-review` 名字相近但不是这个东西：它是每个工具调用前的权限审查（决定 allow/deny），用**当前 agent 的 provider/model**；本方案是 Planner/Executor 的协作协议。两者不冲突也不复用，但同时开启时，权限审查会随角色切换模型，其额外 token 开销也会随交接次数增加；状态/说明里要提醒这一点。
 
@@ -283,7 +285,7 @@ DSH 自带的实验性 `dsh-experimental-auto-review` 名字相近但不是这�
 
 - 不做独立 agent preset 的整套替换，不复制 Antigravity prompt，不重做 6 个现有工具。
 - 不做多 worker / Swarm / 并行 / 队列；两个角色串行，共用一个上下文。
-- 不做硬性只读隔离、工具写操作黑名单或“计划模式强制只读”。DSH 自己也把 plan mode 当软指导；第一版沿用这一哲学。要真正限制工具，应使用 DSH 的 permission/sandbox 机制，而不是猜工具名。
+- 初版不做硬性只读隔离；PR #1 起新增默认开启的 Planner 只读护栏（见 §14）。它仍不是 OS 沙箱，最终权限仍由 DSH 的 permission/sandbox 决定。
 - 不自动给模型排序、测速、选最便宜的模型，不读取账单。
 - 不做独立的复评模型或额外咨询请求；复核由 Planner 正常完成。
 - 不做自己的压缩器、阈值或摘要算法；不重写历史消息。
@@ -331,7 +333,7 @@ DSH 自带的实验性 `dsh-experimental-auto-review` 名字相近但不是这�
 | B1 换模型压缩门 | 采纳；新增 §5.1 的 `resolveModelInfo` 校验、窗口选型提示、`MODEL_SWITCH_COMPACTION_FAILED` → halted/回退、摘要成本与验证。 |
 | B2 摩擦与日志矛盾 | 采纳问题、缩小第一版主张：只做 DSH error 的“硬故障兜底”，不再称能覆盖测试失败；非零退出的 durable 化列为以后，不在 v1 静默实现。 |
 | G1 复核 latch | 采纳；写明触发合取条件、durable `user/message` latch、内存防重和清零时点。 |
-| G2 projection 副作用 | 修正；`apply` 只做纯 fold；`turn/start` 换模型移到 live `session/event` 监听。 |
+| G2 projection 副作用 | 修正；`apply` 只做纯 fold；新回合换模型由 live `agent/inbox/claimed` 监听完成（避免 `session/event` 发布期重入写，见 §14）。 |
 | G3 重新 on | 新增 §5.2：清计划/预算/latch，下一步 Planner 接手；不取消已开始的 step。 |
 | G4 pending vs lastUsed | 明确 nextRole / lastRole 各自用途，并要求可为 `undefined`。 |
 | G5 原生换模型通知 / effort-only | 已写入提示词与缓存节；允许同模型不同 effort 并在 GUI 标注。 |
@@ -343,6 +345,14 @@ DSH 自带的实验性 `dsh-experimental-auto-review` 名字相近但不是这�
 | U1 | 外部前提，不影响接法；不据此做承诺。 |
 
 审计里 G1 的“现状必然无限循环”需要加一句限定：按 `lastRole === executor` 门控的实现其实不会在 Planner 复核后重复触发；但上一版没有把触发条件和 latch 写死，存在实现误读空间。本版把条件、持久 latch 和验收都补齐，避免靠实现者自觉。
+
+## 14. 2026-12-20 实际会话故障修复
+
+- **P0 周期复核未触发（重入写入）**：对真实会话日志重放，Executor 有 130 个带工具结果的步骤，`executorStepsSinceHandoff` 达到 130，但没有任何 `orchestrator:checkpoint` 注入。原因是旧 live 监听在 `session/event` 的 `step/end` 中直接调用 `agent.model.select()`；DSH 的 `SessionStore` 在发布事件期间禁止重入 append，会抛 `session append cannot reenter while another append is being published`。`trySelect` 捕获后只记录警告并复位 `checkpointPending`，后续每个步骤都重复失败。修正：在 `tools/result`（早于 durable `tool/result` 与 `step/end`，且不在 session 发布窗口内）处理触发步的第一个工具结果，执行切换与 `agent.inject`；计数仍由 projection 在 `step/end` 完成。默认 `maxExecutorStepsPerHandoff` 从 12 调为 24。`turn/start` 中同步切模型也已移除（新回合由 `agent/inbox/claimed` 处理），`turn/end` 的失败回滚延后到 `queueMicrotask`。
+- **第三方 `compress` 不推进压缩纪元**：成功的 `compress` 工具结果推进 `compactionEpoch`，失败不推进；`pendingCalls` 可暂存该调用。下一份 runtime-context 因此恢复完整活动计划、触发条件和 `skip_review`。
+- **兼容性**：`plannerAllowedTools` 按精确工具名扩展 Planner 只读白名单；它在 blocked 列表、`str_replace_editor` 与 shell 参数校验之后生效，不能绕过这些限制。`Write-Host` 加入 PowerShell 只读命令。第三方只读工具不会被自动识别，默认仍拒绝未知工具。
+- **复核提示**：`buildReviewMessage` 要求 Planner 至少做一次关键交付物或客观证据的只读抽查，不得只凭 Executor 总结或压缩摘录放行。
+- **验证**：新增测试覆盖 `tools/result` 调度、`session/event` 重入 append 守卫、成功/失败 `compress`、`plannerAllowedTools`、`Write-Host` 与复核提示；`npm run check` 通过客户端构建（`client.js` 53609 字节）与 88/88 测试。用修改后的 projection 离线重放原会话日志，`executorStepsSinceHandoff` 最大值仍为 130，`seq 870` 的成功 `compress` 令 `compactionEpoch = 1`，按此状态构建的 runtime-context 含完整活动计划。真实模型与真实 DSH 运行时未复测（本次未重装、未重载）。
 
 ## 附：术语
 
