@@ -1,0 +1,11 @@
+- insert:
+    - id: orchestrator
+      name: dsh-native-orchestrator
+      config:
+        autoReview: true
+        maxHandoffsPerTurn: 6
+        frictionThreshold: 2
+        enforcePlannerReadOnly: true
+        maxExecutorStepsPerHandoff: 24
+        returnToPlannerOnUserMessage: true
+        plannerAllowedTools: []
