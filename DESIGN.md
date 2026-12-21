@@ -1,6 +1,6 @@
 # DSH 原生 Orchestrator 设计方案（含模型选择器 GUI）
 
-- 状态：**方案 rev2；已按本案实现 v0.1.0**（2026-12-19：Host、Client、测试、Desktop profile 部署与真机验收 PASS；验收代码 `8822afc`，`main` 文档提交 `82dd39f`。缓存优化随后合入 `main`（`391a6a3`），尚未重新做真机复测。2026-12-20 又按实际会话证据修复周期复核重入写入、第三方 `compress` 补偿等，`stateVersion` 升至 6；其中周期复核重入修复已于 2026-12-20 在重启后的真实会话中复测通过，其余修复尚未真机复测）
+- 状态：**方案 rev2；已按本案实现 v0.1.0**（2026-12-19：Host、Client、测试、Desktop profile 部署与真机验收 PASS；验收代码 `8822afc`，`main` 文档提交 `82dd39f`。缓存优化随后合入 `main`（`391a6a3`），尚未重新做真机复测。2026-12-20 又按实际会话证据修复周期复核重入写入、第三方 `compress` 补偿等，`stateVersion` 升至 6；其中周期复核重入修复已于 2026-12-20 在重启后的真实会话中复测通过，其余修复尚未真机复测。2026-12-21 PR #2 修复 checkpoint 在 Executor 步中途切回 Planner 后的同一步护栏/控制工具角色竞态，并覆盖摩擦回退路径，测试 91/91；亦未真机复测）
 - 审计：`AUDIT-20261219.md`（Qwen，2026-12-19）；本版逐条核对、修订后的设计。
 - 日期：2026-12-19
 - 目标：DeepSeek Harness（DSH）0.3.0-rc.4，Desktop profile
@@ -353,7 +353,13 @@ DSH 自带的实验性 `dsh-experimental-auto-review` 名字相近但不是这�
 - **第三方 `compress` 不推进压缩纪元**：成功的 `compress` 工具结果推进 `compactionEpoch`，失败不推进；`pendingCalls` 可暂存该调用。下一份 runtime-context 因此恢复完整活动计划、触发条件和 `skip_review`。
 - **兼容性**：`plannerAllowedTools` 按精确工具名扩展 Planner 只读白名单；它在 blocked 列表、`str_replace_editor` 与 shell 参数校验之后生效，不能绕过这些限制。`Write-Host` 加入 PowerShell 只读命令。第三方只读工具不会被自动识别，默认仍拒绝未知工具。
 - **复核提示**：`buildReviewMessage` 要求 Planner 至少做一次关键交付物或客观证据的只读抽查，不得只凭 Executor 总结或压缩摘录放行。
-- **验证**：新增测试覆盖 `tools/result` 调度、`session/event` 重入 append 守卫、成功/失败 `compress`、`plannerAllowedTools`、`Write-Host` 与复核提示；`npm run check` 通过客户端构建（`client.js` 53609 字节）与 88/88 测试。用修改后的 projection 离线重放原会话日志，`executorStepsSinceHandoff` 最大值仍为 130，`seq 870` 的成功 `compress` 令 `compactionEpoch = 1`，按此状态构建的 runtime-context 含完整活动计划。P0 已在真实 DSH 运行时与真实模型上复测通过；P1/P2/P3 等其余修复尚未逐项真机复测（本次未重装、未重载）。
+- **验证**：新增测试覆盖 `tools/result` 调度、`session/event` 重入 append 守卫、成功/失败 `compress`、`plannerAllowedTools`、`Write-Host` 与复核提示；`npm run check` 通过客户端构建（`client.js` 53609 字节）与 88/88 测试（PR #2 前；PR #2 后为 91/91）。用修改后的 projection 离线重放原会话日志，`executorStepsSinceHandoff` 最大值仍为 130，`seq 870` 的成功 `compress` 令 `compactionEpoch = 1`，按此状态构建的 runtime-context 含完整活动计划。P0 已在真实 DSH 运行时与真实模型上复测通过；P1/P2/P3 等其余修复尚未逐项真机复测（本次未重装、未重载）。
+
+## 15. 2026-12-21 PR #2：Executor 步中途切 Planner 的单步收尾
+
+- PR #2（`fix/checkpoint-in-step-guard-race`，head `1e2127c`，+92/-4）修了旧日志中已出现的竞态：Executor 步第一个工具结果触发 checkpoint 后 `pending` 已变 Planner，同一步剩余写调用被 Planner 只读护栏误拦。其实现只用 `record.checkpointInCurrentStep` 临时放行工具，但控制工具的角色检查仍看 `nextRoleOf(state)`，于是同一步剩余的 `orchestrator_replan` 被拒、`orchestrator_handoff` 反被接受；摩擦回退路径尚未设置该豁免。
+- 审查后修正：把单步豁免泛化为 `record.midStepPlannerSwitch`，同时覆盖 checkpoint 和摩擦回退；`isFinishingExecutorStep(state, record)` 在 `lastRoleOf(state) === 'executor'` 且无 checkpointLatch 时同时用于只读护栏与 `controlRoleOf`（返回 executor），使 `orchestrator_handoff` 被拒、`orchestrator_replan` 可被当前 Executor 用于显式交回。豁免在 `trySelect` 成功后立即设置（即使 inject 失败，当前步也能收尾）；在 `step` / `turn` 边界、`request/header`、成功 handoff、显式 replan、checkpoint 消息落账、重置命令成功或停用时清除。projection 状态未变，`stateVersion` 仍为 6。
+- 测试：PR 原有 checkpoint 同一步写调用回归及 4 个新增只读工具断言；审查追加「checkpoint 中途控制工具角色」「摩擦回退同一步兄弟收尾」两项。`npm run check` 通过（`client.js` 53609 字节，91/91）。本次未重装 profile、未真机复测。
 
 ## 附：术语
 

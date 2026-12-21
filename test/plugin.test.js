@@ -701,6 +701,84 @@ test('checkpoint scheduled mid-step lets sibling Executor calls finish before gu
   assert.deepEqual(h.warnings(), [])
 })
 
+test('checkpoint mid-step keeps Executor role for sibling control tools', async () => {
+  const { h, root } = await boot({ maxExecutorStepsPerHandoff: 1 })
+  await enable(h, root)
+  h.requestHeader(root)
+  const writes = { count: 0 }
+  const dispose = registerDummyTool(root, 'write', writes)
+
+  assert.equal((await h.runTool(root, TOOL_HANDOFF, { plan: '1. Execute.' })).ok, true)
+  h.requestHeader(root)
+
+  // The first tool result of the threshold step switches pending to Planner.
+  assert.equal((await h.runTool(root, 'write', { path: 'a.js' })).ok, true)
+  assert.deepEqual(h.state(root).pending, PLANNER)
+  assert.equal(root.injected.length, 1)
+
+  // A sibling control call is still the Executor's. Handoff must not be
+  // accepted just because the model selection is already pending for Planner.
+  let run = await h.runTool(root, TOOL_HANDOFF, { plan: 'Executor must not hand off.' })
+  assert.equal(run.ok, false)
+  assert.match(run.error.message, /only be called by Planner/)
+  assert.deepEqual(h.state(root).pending, PLANNER)
+
+  // Remaining sibling work from this Executor step can finish.
+  assert.equal((await h.runTool(root, 'write', { path: 'b.js' })).ok, true)
+  assert.equal(writes.count, 2)
+
+  // The Executor can still deliberately return control for replanning.
+  run = await h.runTool(root, TOOL_REPLAN, { reason: 'assumption failed', summary: 'wrote two files' })
+  assert.equal(run.ok, true, run.error?.message)
+  assert.deepEqual(h.state(root).pending, PLANNER)
+
+  // An explicit replan still stops any trailing writes in the same step.
+  const blocked = await h.runTool(root, 'write', { path: 'c.js' })
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.error.info?.code, PLANNER_READ_ONLY_CODE)
+  assert.equal(writes.count, 2)
+
+  dispose()
+  assert.deepEqual(h.warnings(), [])
+})
+
+test('friction mid-step lets sibling Executor calls finish before guarding Planner', async () => {
+  const { h, root } = await boot()
+  await enable(h, root)
+  h.requestHeader(root)
+  const writes = { count: 0 }
+  const dispose = registerDummyTool(root, 'write', writes)
+
+  assert.equal((await h.runTool(root, TOOL_HANDOFF, { plan: '1. Try twice, then change approach.' })).ok, true)
+  h.requestHeader(root)
+  h.failTool(root, 'read_file')
+  h.failTool(root, 'bash')
+  assert.deepEqual(h.state(root).pending, PLANNER)
+  assert.equal(root.injected.length, 1)
+
+  // Friction switched the next step back to Planner mid-step. The rest of
+  // this Executor step is still allowed to finish as Executor.
+  assert.equal((await h.runTool(root, 'write', { path: 'a.js' })).ok, true)
+  assert.equal(writes.count, 1)
+
+  // Once the step ends, the same temporary exemption must be gone.
+  h.endStep(root)
+  let blocked = await h.runTool(root, 'write', { path: 'b.js' })
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.error.info?.code, PLANNER_READ_ONLY_CODE)
+  assert.equal(writes.count, 1)
+
+  h.append(root, 'user/message', root.injected[0])
+  h.requestHeader(root)
+  blocked = await h.runTool(root, 'write', { path: 'c.js' })
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.error.info?.code, PLANNER_READ_ONLY_CODE)
+  assert.equal(writes.count, 1)
+
+  dispose()
+  assert.deepEqual(h.warnings(), [])
+})
+
 test('maxExecutorStepsPerHandoff: 0 disables periodic checkpoints', async () => {
   const { h, root } = await boot({ maxExecutorStepsPerHandoff: 0 })
   await enable(h, root)
