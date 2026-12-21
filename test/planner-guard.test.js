@@ -114,6 +114,9 @@ test('evaluatePlannerToolAccess guards mutations while allowing read-only and co
   assert.equal(evaluatePlannerToolAccess({ name: 'pwsh', arguments: { command: 'Get-ChildItem src' } }), null)
   assert.equal(evaluatePlannerToolAccess({ name: 'web_search', arguments: { query: 'x' } }), null)
   assert.equal(evaluatePlannerToolAccess({ name: 'ask_user_question', arguments: {} }), null)
+  for (const name of ['terminal_read', 'terminal_list', 'document_render', 'list_host']) {
+    assert.equal(evaluatePlannerToolAccess({ name, arguments: {} }), null, `expected ${name} allowed`)
+  }
 
   // A top-level PTC program can use Node's fs API directly, so run_code is
   // denied for Planner. Nested ordinary tool calls are still guarded by name.

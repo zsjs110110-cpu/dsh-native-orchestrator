@@ -235,6 +235,7 @@ export async function apply(ctx, rawConfig) {
         } catch (error) {
           throw new Error(`could not select Planner: ${errorMessage(error)}`)
         }
+        record.checkpointInCurrentStep = false
         return [
           'Control returned to Planner for replanning. The previous plan is preserved for revision.',
           `Reason: ${args.reason}`,
@@ -330,6 +331,13 @@ export async function apply(ctx, rawConfig) {
     if (exec?.agent != null && exec.agent !== agent) return null
     const state = stateOf(agent)
     if (!isPlannerGuardedStep(state)) return null
+    if (
+      record.checkpointInCurrentStep
+      && lastRoleOf(state) === 'executor'
+      && !state.checkpointLatch
+    ) {
+      return null
+    }
     return evaluatePlannerToolAccess(exec, config.plannerAllowedTools)
   }
 
@@ -357,6 +365,7 @@ export async function apply(ctx, rawConfig) {
         record.frictionLatched = false
         record.reviewPending = false
         record.checkpointPending = false
+        record.checkpointInCurrentStep = false
         record.resetCommandId = null
         // Do not switch models here: session/event is published while the
         // SessionStore forbids reentrant appends. A new turn's user message is
@@ -365,6 +374,7 @@ export async function apply(ctx, rawConfig) {
         record.frictionLatched = false
         record.reviewPending = false
         record.checkpointPending = false
+        record.checkpointInCurrentStep = false
         const failure = event.data?.reason?.kind === 'error' ? event.data.reason.error : null
         if (
           state.halted
@@ -385,11 +395,16 @@ export async function apply(ctx, rawConfig) {
             }
           })
         }
+      } else if (event?.type === 'step/start' || event?.type === 'step/end' || event?.type === 'request/header') {
+        record.checkpointInCurrentStep = false
       } else if (event?.type === 'user/message') {
         const kind = event.data?.source?.kind
         if (kind === REVIEW_SOURCE) record.reviewPending = false
         if (kind === FRICTION_SOURCE) record.frictionLatched = true
-        if (kind === CHECKPOINT_SOURCE) record.checkpointPending = false
+        if (kind === CHECKPOINT_SOURCE) {
+          record.checkpointPending = false
+          record.checkpointInCurrentStep = false
+        }
       } else if (event?.type === 'command/run') {
         if (event.data?.name === COMMAND_NAME && typeof event.data.commandId === 'string') {
           let action = null
@@ -409,6 +424,7 @@ export async function apply(ctx, rawConfig) {
             record.frictionLatched = false
             record.reviewPending = false
             record.checkpointPending = false
+            record.checkpointInCurrentStep = false
           }
           record.resetCommandId = null
         }
@@ -419,6 +435,7 @@ export async function apply(ctx, rawConfig) {
         record.frictionLatched = false
         record.reviewPending = false
         record.checkpointPending = false
+        record.checkpointInCurrentStep = false
       }
       syncTools(agent, record)
     } catch (error) {
@@ -460,6 +477,7 @@ export async function apply(ctx, rawConfig) {
       warn('could not inject the executor checkpoint notice', error)
       return false
     }
+    record.checkpointInCurrentStep = true
     return true
   }
 
@@ -480,6 +498,7 @@ export async function apply(ctx, rawConfig) {
         if (exec?.name === TOOL_HANDOFF) {
           record.frictionLatched = false
           record.checkpointPending = false
+          record.checkpointInCurrentStep = false
         }
         return
       }
@@ -570,6 +589,7 @@ export async function apply(ctx, rawConfig) {
       frictionLatched: false,
       reviewPending: false,
       checkpointPending: false,
+      checkpointInCurrentStep: false,
       resetCommandId: null,
     }
     records.set(agent.id, record)

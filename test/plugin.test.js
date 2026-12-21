@@ -638,6 +638,69 @@ test('periodic Executor checkpoint returns to Planner once and rearms after hand
   assert.deepEqual(h.warnings(), [])
 })
 
+test('checkpoint scheduled mid-step lets sibling Executor calls finish before guarding Planner', async () => {
+  const { h, root } = await boot({ maxExecutorStepsPerHandoff: 2 })
+  await enable(h, root)
+  h.requestHeader(root)
+  const writes = { count: 0 }
+  const edits = { count: 0 }
+  const shells = { count: 0 }
+  const d1 = registerDummyTool(root, 'write', writes)
+  const d2 = registerDummyTool(root, 'edit', edits)
+  const d3 = registerDummyTool(root, 'bash', shells)
+
+  assert.equal((await h.runTool(root, TOOL_HANDOFF, { plan: '1. Batch edit and verify.' })).ok, true)
+  h.requestHeader(root)
+
+  // Step 1 finishes normally.
+  assert.equal((await h.runTool(root, 'write', { path: 'a.js' })).ok, true)
+  h.endStep(root)
+  assert.equal(h.state(root).executorStepsSinceHandoff, 1)
+  assert.equal(root.injected.length, 0)
+
+  // Step 2 (threshold step) has 3 sibling calls: first call triggers checkpoint
+  // and switches pending to Planner, while the remaining sibling calls of the
+  // SAME Executor step must still be allowed to finish without hitting the guard.
+  assert.equal((await h.runTool(root, 'write', { path: 'props.js' })).ok, true)
+  assert.deepEqual(h.state(root).pending, PLANNER)
+  assert.equal(root.injected.length, 1)
+  assert.equal(root.injected[0].source.kind, CHECKPOINT_SOURCE)
+
+  assert.equal((await h.runTool(root, 'edit', { path: 'buildings.js' })).ok, true)
+  assert.equal((await h.runTool(root, 'bash', { command: 'npm test' })).ok, true)
+  assert.equal(writes.count, 2)
+  assert.equal(edits.count, 1)
+  assert.equal(shells.count, 1)
+  assert.equal(root.injected.length, 1)
+
+  // As soon as the step ends (even before request/header commits Planner),
+  // the temporary mid-step exemption clears and mutations are blocked again.
+  h.endStep(root)
+  let blocked = await h.runTool(root, 'write', { path: 'after-step-end.js' })
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.error.info?.code, PLANNER_READ_ONLY_CODE)
+  assert.equal(writes.count, 2)
+
+  h.append(root, 'user/message', root.injected[0])
+  h.requestHeader(root)
+  blocked = await h.runTool(root, 'write', { path: 'planner-step.js' })
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.error.info?.code, PLANNER_READ_ONLY_CODE)
+  assert.equal(writes.count, 2)
+
+  // Explicit replan in an Executor step must still block trailing writes immediately.
+  assert.equal((await h.runTool(root, TOOL_HANDOFF, { plan: '2. Retry.' })).ok, true)
+  h.requestHeader(root)
+  assert.equal((await h.runTool(root, TOOL_REPLAN, { reason: 'r', summary: 's' })).ok, true)
+  blocked = await h.runTool(root, 'write', { path: 'after-replan.js' })
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.error.info?.code, PLANNER_READ_ONLY_CODE)
+  assert.equal(writes.count, 2)
+
+  d1(); d2(); d3()
+  assert.deepEqual(h.warnings(), [])
+})
+
 test('maxExecutorStepsPerHandoff: 0 disables periodic checkpoints', async () => {
   const { h, root } = await boot({ maxExecutorStepsPerHandoff: 0 })
   await enable(h, root)

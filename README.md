@@ -67,7 +67,7 @@ DeepSeek Harness（DSH）的双模型 Planner / Executor 编排插件。它在**
 - **校验**：`/orchestrator on` 会调用 `ctx.llm.resolveModelInfo` 检查两个路由的 `contextWindow`；指定了 effort 时还检查该模型声明了该 effort。缺失或无效时拒绝启用。Executor 的 contextWindow 小于 Planner 时给出警告但不阻止启用。
 - **同模型双 effort**：允许在同一个 provider/model 上选择两个不同 effort；插件会提示 DSH 将其视为同一模型，不会触发跨模型压缩门。
 - **Planner 只读硬护栏**：默认开启（`enforcePlannerReadOnly: true`）。通过 `tools/pre-execute`（`prepend: true`）与单调 `agent.ctx.tools.guard()` 双重拦截 Planner 阶段的写文件、变更工具、非 `view` 的 `str_replace_editor`、PTC `run_code` 以及不能通过参数级只读白名单的 shell 命令。除显式审计的只读工具和两个控制工具外，未知、MCP 与自定义工具默认拒绝，因此 `subagent`、`workflow`、`schedule_edit`、`create_goal`、`job_kill` 等同样不可用。同一步内 `orchestrator_handoff` / `orchestrator_replan` 后的尾随变更调用也会被拦下，直到对应 `request/header` 切到 Executor。被护栏拦截不计入摩擦回退错误数。
-- **周期性 Executor 复核**：默认每执行 `24` 个带工具结果的 Executor 步骤（`maxExecutorStepsPerHandoff: 24`，设 `0` 关闭）自动切回 Planner 并注入 `orchestrator:checkpoint` 复核提示，兜住编译/测试连续失败但不触发 `isError` 的场景。切换发生在第 24 步的第一个工具结果到达时（`tools/result`，早于 durable `tool/result` 与 `step/end`），**不能**放在 `session/event` 监听里调用 `agent.model.select()`：DSH 的 `SessionStore` 在发布事件期间禁止重入 append，旧实现在 `step/end` 切换会抛错并被吞掉，真实会话因而在 130 个工具步骤中从未触发。计数由 projection 在 `step/end` 根据该步是否出现过 Executor 的 `tool/result` 递增；`request/header` 只在真正切回 Planner 时清空计数（真实工具循环里同一个 header 可覆盖多个步骤）。
+- **周期性 Executor 复核**：默认每执行 `24` 个带工具结果的 Executor 步骤（`maxExecutorStepsPerHandoff: 24`，设 `0` 关闭）自动切回 Planner 并注入 `orchestrator:checkpoint` 复核提示，兜住编译/测试连续失败但不触发 `isError` 的场景。切换发生在第 24 步的第一个工具结果到达时（`tools/result`，早于 durable `tool/result` 与 `step/end`），**不能**放在 `session/event` 监听里调用 `agent.model.select()`：DSH 的 `SessionStore` 在发布事件期间禁止重入 append，旧实现在 `step/end` 切换会抛错并被吞掉，真实会话因而在 130 个工具步骤中从未触发。该步内已排队的其余兄弟工具调用会被临时放行直到 `step/end` 才恢复 Planner 只读护栏，避免半途报错；下一步正式切回 Planner 复核。计数由 projection 在 `step/end` 根据该步是否出现过 Executor 的 `tool/result` 递增；`request/header` 只在真正切回 Planner 时清空计数（真实工具循环里同一个 header 可覆盖多个步骤）。
 - **用户中途插话切回 Planner**：默认开启（`returnToPlannerOnUserMessage: true`）。在 `agent/inbox/claimed` 识别到真实 `user` 消息且当前处于 Executor 时，立即把下一步切回 Planner。
 - **状态存储**：可重放的编排状态由 `orchestrator` session projection 从既有会话事件（`command/*`、`model/selection`、`request/header`、`tool/call`、`tool/result`、`user/message`、`turn/*`、`step/*`）折叠得到；不新增 session 事件类型，服务重启后可从日志重建。进程内只保留三个“已排队/已注入但尚未落账”的窗口标记：`reviewPending`、`frictionLatched`、`checkpointPending`；消息落账后分别由 projection 的 `reviewLatch` / `frictionLatch` / `checkpointLatch` 接续。projection 另有一个单步折叠位 `executorStepHadToolResult`（`tool/result` 置位、`step/end` 消费并清零，不写入 runtime-context）。重启丢失未落账动作本身，不会改动 projection 状态。
 - **清理**：插件卸载或 agent 销毁时注销提示词贡献、事件监听器和两个控制工具；不修改用户模型选择。
@@ -106,7 +106,7 @@ plannerAllowedTools: []
 - `autoReview`、`enforcePlannerReadOnly`、`returnToPlannerOnUserMessage`：布尔值。
 - `maxHandoffsPerTurn`、`frictionThreshold`：正整数。
 - `maxExecutorStepsPerHandoff`：非负整数（`0` 表示关闭周期性 Executor 复核）。
-- `plannerAllowedTools`：字符串数组，默认 `[]`；仅精确匹配的工具名可在 Planner 只读护栏下额外放行，不会覆盖已禁止的工具或 shell 参数只读检查。
+- `plannerAllowedTools`：字符串数组，默认 `[]`（示例：`['mnemon_document_search']`）；仅精确匹配的工具名可在 Planner 只读护栏下额外放行，不会覆盖已禁止的工具或 shell 参数只读检查。
 
 直接在包内修改 `cordis.patch.yml` 的对应值并重新加载插件即可生效；非法配置会在激活时失败并给出原因。
 
