@@ -279,6 +279,10 @@ test('automatic review steers one latched Planner turn after each executor hando
   // 标记为 skip_review 的 handoff 不再自动复核，但仍把下一步停在 Planner。
   h.append(root, 'user/message', root.steered[1])
   h.requestHeader(root)
+  // 已有两次交接；换到新回合后 handoffCount 归零，skip_review 才是契约允许的。
+  h.startTurn(root)
+  h.requestHeader(root)
+  h.claimUserMessage(root)
   run = await h.runTool(root, TOOL_HANDOFF, {
     plan: '1. Rename a private helper. 2. Run lint.',
     replan_triggers: [],
@@ -1063,6 +1067,66 @@ test('issue #3: locked criteria require explicit waivers and block skip_review b
   assert.deepEqual(h.warnings(), [])
 })
 
+test('issue #3: skip_review is rejected after a prior handoff or when clearing open items', async () => {
+  const { h, root } = await boot()
+  await enable(h, root)
+  h.requestHeader(root)
+
+  // 首次 handoff 没有条件，允许 skip_review；本用例先正常交接一次。
+  let run = await h.runTool(root, TOOL_HANDOFF, { plan: '1. First pass. 2. Run checks.' })
+  assert.equal(run.ok, true, run.error?.message)
+  h.requestHeader(root)
+
+  // 即使新 plan 没有任何条件，本回合已存在一次成功交接也不能跳过复核。
+  run = await h.runTool(root, TOOL_REPLAN, { reason: 'adjust', summary: 'needs another pass' })
+  assert.equal(run.ok, true, run.error?.message)
+  h.requestHeader(root)
+  run = await h.runTool(root, TOOL_HANDOFF, {
+    plan: '2. Second pass.',
+    skip_review: true,
+  })
+  assert.equal(run.ok, false)
+  assert.match(run.error.message, /prior handoffs/)
+  assert.equal(h.state(root).handoffCount, 1)
+  assert.equal(h.state(root).pending, null)
+  assert.deepEqual(h.state(root).lastUsed, PLANNER)
+
+  // 正常继续并留下 open_items；随后想在同一次 handoff 里 clear + skip，
+  // 必须按进入时的 state.openItems 拒绝，不能让 clear_open_items 洗掉限制。
+  run = await h.runTool(root, TOOL_HANDOFF, { plan: '2. Second pass.' })
+  assert.equal(run.ok, true, run.error?.message)
+  h.requestHeader(root)
+  run = await h.runTool(root, TOOL_REPLAN, {
+    reason: 'needs follow-up',
+    summary: 'left something open',
+    open_items: ['resolve this'],
+  })
+  assert.equal(run.ok, true, run.error?.message)
+  h.requestHeader(root)
+  run = await h.runTool(root, TOOL_HANDOFF, {
+    plan: '3. Finish and clear open items.',
+    clear_open_items: true,
+    skip_review: true,
+  })
+  assert.equal(run.ok, false)
+  assert.match(run.error.message, /skip_review: true is not allowed/)
+  assert.deepEqual(h.state(root).openItems, ['resolve this'])
+
+  // 新回合仍保留未决 open_items；在该回合 clear + skip 同样不可以。
+  h.startTurn(root)
+  h.requestHeader(root)
+  h.claimUserMessage(root)
+  run = await h.runTool(root, TOOL_HANDOFF, {
+    plan: '4. Clear open items and skip review in the new turn.',
+    clear_open_items: true,
+    skip_review: true,
+  })
+  assert.equal(run.ok, false)
+  assert.match(run.error.message, /skip_review: true is not allowed/)
+  assert.deepEqual(h.state(root).openItems, ['resolve this'])
+  assert.deepEqual(h.warnings(), [])
+})
+
 test('issue #3: non-zero exit codes with isError=false honor allowed_exit_codes and deduplicate by jobId', async () => {
   const { h, root } = await boot({ frictionThreshold: 2 })
   await enable(h, root)
@@ -1076,12 +1140,16 @@ test('issue #3: non-zero exit codes with isError=false honor allowed_exit_codes 
 
   const emitToolResult = (callId, exitCode, jobId) => {
     const exec = { agent: root, name: 'pwsh', callId, arguments: { command: 'test' } }
-    const result = { isError: false, exitCode, jobId, content: [] }
+    const result = {
+      isError: false,
+      value: { kind: 'foreground', exitCode },
+      meta: { exitCode, jobId },
+      content: [],
+    }
     for (const fn of [...(root._internal.bus.get('tools/result') ?? [])]) fn(exec, result)
     h.append(root, 'tool/result', {
       message: { toolCallId: callId, isError: false, content: [] },
-      exitCode,
-      jobId,
+      meta: { exitCode, jobId },
     })
   }
 

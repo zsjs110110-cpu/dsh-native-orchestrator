@@ -7,9 +7,15 @@ function candidateContainers(payload) {
     payload.result,
     payload.metadata,
     payload.details,
+    // DSH's durable `tool/result` event carries `meta`; live results have the
+    // same field. Its `value` (which may contain exitCode for background
+    // commands) is execution-local and is intentionally NOT persisted, so we
+    // must not read it here or live and replay would disagree.
+    payload.meta,
     payload.message,
     payload.message?.metadata,
     payload.message?.details,
+    payload.message?.meta,
   ].filter(item => item != null && typeof item === 'object')
 }
 

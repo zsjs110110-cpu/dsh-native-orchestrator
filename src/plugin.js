@@ -143,7 +143,7 @@ export async function apply(ctx, rawConfig) {
         'Planner only. Record a compact executable plan (goal, constraints, steps, verification) and hand the next step to Executor.',
         'Use only for work that needs workspace changes; questions and final reviews answer directly.',
         'Locked acceptance_criteria and max_candidates persist across handoffs; relaxing or dropping one requires an explicit waivers entry.',
-        'Set skip_review only for low-risk, fully specified mechanical edits with no active criteria, waivers, open items, or prior handoffs.',
+        'Set skip_review only for low-risk, fully specified mechanical edits with no active criteria, waivers, open items, max_candidates, or prior handoffs in this turn.',
       ].join(' '),
       parameters: {
         type: 'object',
@@ -198,7 +198,7 @@ export async function apply(ctx, rawConfig) {
           },
           skip_review: {
             type: 'boolean',
-            description: 'Skip automatic Planner review after Executor finishes. Forbidden when acceptance criteria, waivers, open items, or prior handoffs are active.',
+            description: 'Skip automatic Planner review after Executor finishes. Forbidden when acceptance criteria, waivers, open items, max_candidates, or prior handoffs in this turn are active.',
           },
         },
         required: ['plan'],
@@ -257,21 +257,26 @@ export async function apply(ctx, rawConfig) {
           )
         }
 
-        const effectiveCriteriaCount = (state.lockedCriteria?.length ?? 0) + args.acceptanceCriteria.length
-        const effectiveWaiversCount = (state.waivers?.length ?? 0) + args.waivers.length
-        const effectiveOpenItemsCount = args.clearOpenItems ? 0 : (state.openItems?.length ?? 0)
+        // A pending skip must be evaluated against the state at entry: clearing
+        // open items in this same handoff does not make skipping review safe.
+        // Prior handoffs in the turn also disqualify skip_review even when the
+        // new plan has no explicit criteria.
+        const hasCriteria = (state.lockedCriteria?.length ?? 0) > 0 || args.acceptanceCriteria.length > 0
+        const hasWaivers = (state.waivers?.length ?? 0) > 0 || args.waivers.length > 0
+        const hasOpenItems = (state.openItems?.length ?? 0) > 0
+        const hasCandidateLimit = state.maxCandidates != null || args.maxCandidates != null
         if (
           args.skipReview === true
           && (
-            effectiveCriteriaCount > 0
-            || effectiveWaiversCount > 0
-            || effectiveOpenItemsCount > 0
-            || state.maxCandidates != null
-            || args.maxCandidates != null
+            hasCriteria
+            || hasWaivers
+            || hasOpenItems
+            || hasCandidateLimit
+            || state.handoffCount > 0
           )
         ) {
           throw new Error(
-            'skip_review: true is not allowed when acceptance criteria, waivers, open items, or max_candidates are active; keep skip_review false so Planner verifies the final evidence.',
+            'skip_review: true is not allowed when acceptance criteria, waivers, open items, max_candidates, or prior handoffs are active; keep skip_review false so Planner verifies the final evidence.',
           )
         }
 
@@ -691,6 +696,8 @@ export async function apply(ctx, rawConfig) {
       const hasUnresolvedGuard = (state.lockedCriteria?.length ?? 0) > 0
         || (state.waivers?.length ?? 0) > 0
         || (state.openItems?.length ?? 0) > 0
+        || state.maxCandidates != null
+        || state.handoffCount > 1
       const shouldReview = config.autoReview
         && plan != null
         && (!plan.skipReview || hasUnresolvedGuard)
