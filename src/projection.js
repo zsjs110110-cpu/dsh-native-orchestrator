@@ -3,7 +3,6 @@ import {
   CHECKPOINT_SOURCE,
   COMMAND_NAME,
   FRICTION_SOURCE,
-  PLANNER_READ_ONLY_CODE,
   REVIEW_SOURCE,
   TOOL_COMPRESS,
   TOOL_HANDOFF,
@@ -12,10 +11,12 @@ import {
   parseOrchestratorCommand,
   selectionEquals,
 } from './routes.js'
-import { normalizeHandoffArgs } from './tool-args.js'
+import { normalizeHandoffArgs, normalizeReplanArgs } from './tool-args.js'
+import { classifyToolResult } from './tool-result.js'
 
 export const PROJECTION_KEY = 'orchestrator'
-export const STATE_VERSION = 6
+export const STATE_VERSION = 7
+const MAX_SEEN_FAILED_JOB_IDS = 64
 
 const routeSchema = z.union([
   z.null(),
@@ -26,12 +27,22 @@ const routeSchema = z.union([
   }),
 ])
 
+const waiverSchema = z.object({
+  criterion: z.string().min(1),
+  baseline: z.string().min(1),
+  observed: z.string().min(1),
+  reason: z.string().min(1),
+  evidence: z.string().min(1).optional(),
+})
+
 const activePlanSchema = z.union([
   z.null(),
   z.object({
     plan: z.string().min(1),
     replanTriggers: z.array(z.string()),
     skipReview: z.boolean(),
+    stageGate: z.string().nullable(),
+    allowedExitCodes: z.array(z.number().int()),
     // The compaction counter when this plan was accepted. A plan is echoed in
     // runtime context only after a later compaction may have removed the
     // orchestrator_handoff call from model history.
@@ -53,6 +64,17 @@ const pendingCallSchema = z.object({
   plan: z.string().optional(),
   replanTriggers: z.array(z.string()).optional(),
   skipReview: z.boolean().optional(),
+  acceptanceCriteria: z.array(z.string()).optional(),
+  acceptanceCriteriaProvided: z.boolean().optional(),
+  maxCandidates: z.number().int().positive().nullable().optional(),
+  waivers: z.array(waiverSchema).optional(),
+  stageGate: z.string().nullable().optional(),
+  allowedExitCodes: z.array(z.number().int()).optional(),
+  allowedExitCodesProvided: z.boolean().optional(),
+  clearOpenItems: z.boolean().optional(),
+  replanKind: z.enum(['replan', 'stage_complete']).optional(),
+  evidence: z.array(z.string()).optional(),
+  openItems: z.array(z.string()).optional(),
 })
 
 const stateSchema = z.object({
@@ -77,6 +99,12 @@ const stateSchema = z.object({
   pendingCommand: pendingCommandSchema,
   pendingCalls: z.array(pendingCallSchema),
   compactionEpoch: z.number().int().nonnegative(),
+  lockedCriteria: z.array(z.string()),
+  maxCandidates: z.number().int().positive().nullable(),
+  waivers: z.array(waiverSchema),
+  openItems: z.array(z.string()),
+  lastEvidence: z.array(z.string()),
+  seenFailedJobIds: z.array(z.string()),
 })
 
 const roleSchema = z.union([z.literal('planner'), z.literal('executor'), z.null()])
@@ -123,6 +151,12 @@ export function initialOrchestratorState() {
     pendingCommand: null,
     pendingCalls: [],
     compactionEpoch: 0,
+    lockedCriteria: [],
+    maxCandidates: null,
+    waivers: [],
+    openItems: [],
+    lastEvidence: [],
+    seenFailedJobIds: [],
   }
 }
 
@@ -164,13 +198,38 @@ function parseJson(text) {
   }
 }
 
-function isFailedToolResult(data) {
-  return data?.message?.isError === true || data?.error != null
+function appendUniqueStrings(existing, incoming) {
+  if (!Array.isArray(incoming) || incoming.length === 0) return existing
+  const out = [...existing]
+  for (const item of incoming) {
+    if (!out.includes(item)) out.push(item)
+  }
+  return out
 }
 
-function isPlannerReadOnlyDenial(data) {
-  return data?.error?.code === PLANNER_READ_ONLY_CODE
-    || data?.error?.info?.code === PLANNER_READ_ONLY_CODE
+function waiverKey(w) {
+  return [w.criterion, w.baseline, w.observed, w.reason, w.evidence ?? ''].join('\u0000')
+}
+
+function appendUniqueWaivers(existing, incoming) {
+  if (!Array.isArray(incoming) || incoming.length === 0) return existing
+  const seen = new Set(existing.map(waiverKey))
+  const out = [...existing]
+  for (const waiver of incoming) {
+    const key = waiverKey(waiver)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(waiver)
+  }
+  return out
+}
+
+function appendSeenJobId(existing, jobId) {
+  if (jobId == null || existing.includes(jobId)) return existing
+  const next = [...existing, jobId]
+  return next.length > MAX_SEEN_FAILED_JOB_IDS
+    ? next.slice(next.length - MAX_SEEN_FAILED_JOB_IDS)
+    : next
 }
 
 /**
@@ -228,6 +287,12 @@ export function applyOrchestratorEvent(state, event) {
           halted: false,
           haltedMessage: null,
           pendingCalls: [],
+          lockedCriteria: [],
+          maxCandidates: null,
+          waivers: [],
+          openItems: [],
+          lastEvidence: [],
+          seenFailedJobIds: [],
         }
       }
 
@@ -246,6 +311,12 @@ export function applyOrchestratorEvent(state, event) {
           halted: false,
           haltedMessage: null,
           pendingCalls: [],
+          lockedCriteria: [],
+          maxCandidates: null,
+          waivers: [],
+          openItems: [],
+          lastEvidence: [],
+          seenFailedJobIds: [],
         }
       }
 
@@ -304,6 +375,14 @@ export function applyOrchestratorEvent(state, event) {
             plan: args.plan,
             replanTriggers: args.replanTriggers,
             skipReview: args.skipReview,
+            acceptanceCriteria: args.acceptanceCriteria,
+            acceptanceCriteriaProvided: args.acceptanceCriteriaProvided,
+            maxCandidates: args.maxCandidates,
+            waivers: args.waivers,
+            stageGate: args.stageGate,
+            allowedExitCodes: args.allowedExitCodes,
+            allowedExitCodesProvided: args.allowedExitCodesProvided,
+            clearOpenItems: args.clearOpenItems,
           }
         } catch {
           // 参数不合法的 handoff 仍可能产生 tool/result；保留 name，
@@ -311,7 +390,18 @@ export function applyOrchestratorEvent(state, event) {
           call = { callId: data.callId, name: TOOL_HANDOFF }
         }
       } else if (data.name === TOOL_REPLAN) {
-        call = { callId: data.callId, name: TOOL_REPLAN }
+        try {
+          const args = normalizeReplanArgs(parseJson(data.arguments))
+          call = {
+            callId: data.callId,
+            name: TOOL_REPLAN,
+            replanKind: args.kind,
+            evidence: args.evidence,
+            openItems: args.openItems,
+          }
+        } catch {
+          call = { callId: data.callId, name: TOOL_REPLAN }
+        }
       } else if (data.name === TOOL_COMPRESS) {
         // A successful `compress` call (for example from billion-context) can
         // hide the handoff call in its summary without writing a DSH
@@ -340,41 +430,91 @@ export function applyOrchestratorEvent(state, event) {
       }
 
       const call = state.pendingCalls.find(entry => entry.callId === callId)
+      const isControlTool = call?.name === TOOL_HANDOFF || call?.name === TOOL_REPLAN
       const markExecutorStep = () => {
         if (lastRoleOf(state) !== 'executor' || next.executorStepHadToolResult) return
         next = { ...next, executorStepHadToolResult: true }
       }
 
-      if (isFailedToolResult(data)) {
-        if (
-          call?.name === TOOL_HANDOFF
-          || call?.name === TOOL_REPLAN
-          || isPlannerReadOnlyDenial(data)
-        ) {
-          // 控制工具被拒（例如角色不符）或 Planner 只读护栏拦截不是执行工具失败。
-          markExecutorStep()
-          return next
+      const classification = classifyToolResult(data, {
+        isControlTool: false,
+        allowedExitCodes: state.activePlan?.allowedExitCodes ?? [],
+        seenFailedJobIds: state.seenFailedJobIds ?? [],
+      })
+
+      const isExplicitFailure = data?.message?.isError === true || data?.error != null
+      if (isExplicitFailure && isControlTool) {
+        markExecutorStep()
+        return next
+      }
+
+      if (classification.outcome === 'ignored') {
+        markExecutorStep()
+        return next
+      }
+
+      if (classification.outcome === 'failure') {
+        next = {
+          ...next,
+          consecutiveErrorResults: state.consecutiveErrorResults + 1,
+          seenFailedJobIds: appendSeenJobId(state.seenFailedJobIds ?? [], classification.jobId),
         }
-        next = { ...next, consecutiveErrorResults: state.consecutiveErrorResults + 1 }
+        markExecutorStep()
+        return next
+      }
+
+      if (classification.outcome === 'duplicate_failure') {
+        // Duplicate notification for the same failed job: neither increment
+        // nor reset the streak.
         markExecutorStep()
         return next
       }
 
       if (call?.name === TOOL_HANDOFF && call.plan !== undefined) {
+        const lockedCriteria = appendUniqueStrings(state.lockedCriteria ?? [], call.acceptanceCriteria ?? [])
+        const waivers = appendUniqueWaivers(state.waivers ?? [], call.waivers ?? [])
+        const maxCandidates = call.maxCandidates != null ? call.maxCandidates : (state.maxCandidates ?? null)
+        const openItems = call.clearOpenItems === true ? [] : (state.openItems ?? [])
+        const allowedExitCodes = call.allowedExitCodesProvided
+          ? (call.allowedExitCodes ?? [])
+          : (state.activePlan?.allowedExitCodes ?? [])
         return {
           ...next,
           activePlan: {
             plan: call.plan,
             replanTriggers: call.replanTriggers ?? [],
             skipReview: call.skipReview === true,
+            stageGate: call.stageGate ?? null,
+            allowedExitCodes,
             epoch: state.compactionEpoch,
           },
+          lockedCriteria,
+          maxCandidates,
+          waivers,
+          openItems,
           handoffCount: state.handoffCount + 1,
           executorStepsSinceHandoff: 0,
           consecutiveErrorResults: 0,
+          seenFailedJobIds: [],
           reviewLatch: false,
           frictionLatch: false,
           checkpointLatch: false,
+          executorStepHadToolResult: false,
+        }
+      }
+
+      if (call?.name === TOOL_REPLAN) {
+        const openItems = appendUniqueStrings(state.openItems ?? [], call.openItems ?? [])
+        const lastEvidence = (call.evidence?.length ?? 0) > 0
+          ? call.evidence
+          : (state.lastEvidence ?? [])
+        return {
+          ...next,
+          openItems,
+          lastEvidence,
+          consecutiveErrorResults: 0,
+          seenFailedJobIds: [],
+          executorStepsSinceHandoff: 0,
           executorStepHadToolResult: false,
         }
       }
@@ -435,7 +575,8 @@ export function applyOrchestratorEvent(state, event) {
       return next
     }
 
-    case 'turn/start':
+    case 'turn/start': {
+      const keepUnresolved = (state.openItems?.length ?? 0) > 0
       return {
         ...state,
         activePlan: null,
@@ -443,17 +584,33 @@ export function applyOrchestratorEvent(state, event) {
         executorStepsSinceHandoff: 0,
         executorStepHadToolResult: false,
         consecutiveErrorResults: 0,
+        seenFailedJobIds: [],
         reviewLatch: false,
         frictionLatch: false,
         checkpointLatch: false,
         pendingCalls: [],
+        openItems: keepUnresolved ? state.openItems : [],
+        lockedCriteria: keepUnresolved ? state.lockedCriteria : [],
+        maxCandidates: keepUnresolved ? state.maxCandidates : null,
+        waivers: keepUnresolved ? state.waivers : [],
+        lastEvidence: keepUnresolved ? state.lastEvidence : [],
       }
+    }
 
     case 'turn/end': {
       let next = state
       if (state.pendingCalls.length > 0) next = { ...next, pendingCalls: [] }
       if (state.executorStepHadToolResult === true) {
         next = { ...next, executorStepHadToolResult: false }
+      }
+      if (
+        data?.reason?.kind !== 'error'
+        && lastRoleOf(state) === 'planner'
+        && state.reviewLatch === true
+        && (state.openItems?.length ?? 0) === 0
+        && (state.lastEvidence?.length ?? 0) > 0
+      ) {
+        next = { ...next, lastEvidence: [] }
       }
       const failure = data?.reason?.kind === 'error' ? data.reason.error : null
       if (
@@ -526,4 +683,4 @@ export function makeOrchestratorProjection(config) {
   }
 }
 
-export { routeSchema, viewSchema, stateSchema }
+export { routeSchema, viewSchema, stateSchema, waiverSchema }

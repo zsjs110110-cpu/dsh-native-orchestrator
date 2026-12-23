@@ -187,11 +187,59 @@ test('review and friction injection text is explicit and names the allowed tool'
   assert.match(friction, /3 times in a row/)
   assert.match(friction, /threshold 2/)
 
-  const checkpoint = buildCheckpointMessage(12, 12)
+  const checkpoint = buildCheckpointMessage(12, 12, {
+    lockedCriteria: ['count <= 100'],
+    maxCandidates: 2,
+    openItems: ['count=101'],
+  })
   assert.match(checkpoint, /12 steps/)
   assert.match(checkpoint, /checkpoint limit 12/)
+  assert.match(checkpoint, /1 locked criteria active/)
+  assert.match(checkpoint, /max_candidates=2/)
+  assert.match(checkpoint, /1 open items pending/)
+  assert.match(checkpoint, /recommendation to keep\/pass/i)
+  assert.match(checkpoint, /read_image/)
   assert.match(checkpoint, new RegExp(TOOL_HANDOFF))
   assert.match(checkpoint, new RegExp(TOOL_REPLAN))
+
+  const exitFriction = buildFrictionMessage(2, 2, 'process_exit')
+  assert.match(exitFriction, /non-zero exit codes 2 times in a row/)
+  assert.match(exitFriction, /distinct from domain acceptance checks/)
+})
+
+test('dynamic context echoes locked criteria, waivers, stage gate, allowed exit codes and open items before compaction', () => {
+  const state = enabledState()
+  state.activePlan = {
+    ...state.activePlan,
+    stageGate: 'after baseline scan',
+    allowedExitCodes: [1, 2],
+  }
+  state.lockedCriteria = ['count <= 100']
+  state.maxCandidates = 2
+  state.waivers = [{
+    criterion: 'count <= 100',
+    baseline: '100',
+    observed: '101',
+    reason: 'verified reused island',
+    evidence: 'diff.png',
+  }]
+  state.openItems = ['count=101 exceeds <= 100']
+  state.lastEvidence = ['report.json']
+
+  const execCtx = buildOrchestratorContext(state, CONFIG)
+  assert.match(execCtx, /stage_gate: after baseline scan/)
+  assert.match(execCtx, /allowed_exit_codes: \[1, 2\]/)
+  assert.match(execCtx, /locked_criteria:\n- count <= 100/)
+  assert.match(execCtx, /max_candidates: 2/)
+  assert.match(execCtx, /waivers:\n- count <= 100: baseline=100, observed=101, reason=verified reused island, evidence=diff\.png/)
+  assert.match(execCtx, /open_items:\n- count=101 exceeds <= 100/)
+  assert.equal(execCtx.includes('last_evidence:'), false)
+
+  const plannerState = applyAll(state, [{ type: 'model/selection', data: PLANNER }])
+  const plannerCtx = buildOrchestratorContext(plannerState, CONFIG)
+  assert.match(plannerCtx, /last_evidence:\n- report\.json/)
+  assert.equal(plannerCtx.includes('stage_gate:'), false)
+  assert.equal(plannerCtx.includes('allowed_exit_codes:'), false)
 })
 
 test('status covers off, on, manual suspension and switch failure', () => {
