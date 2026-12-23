@@ -52,8 +52,8 @@ DeepSeek Harness（DSH）的双模型 Planner / Executor 编排插件。它在**
 
 启用且未暂停时，顶层会话会获得两个工具；关闭、暂停或手动切出路由时它们自动从工具列表消失。
 
-- `orchestrator_handoff`（Planner）：提交 `plan`、可选 `replan_triggers`、可选 `skip_review`，把下一步交给 Executor。
-- `orchestrator_replan`（Executor）：提交 `reason`、`summary`，把控制权交回 Planner；原计划保留到下一次成功 handoff。
+- `orchestrator_handoff`（Planner）：提交 `plan`、可选 `replan_triggers`、可选 `acceptance_criteria`（跨交接锁定的可量化验收条件）、可选 `max_candidates`、可选 `waivers`（放宽/移除锁定条件或提高候选上限时必须显式给出 `criterion`/`baseline`/`observed`/`reason` 及可选 `evidence`）、可选 `stage_gate`（阶段里程碑）、可选 `allowed_exit_codes`（视为预期的非零退出码）、可选 `clear_open_items`、可选 `skip_review`，把下一步交给 Executor。存在锁定验收条件、豁免记录、未决 `open_items` 或本回合已有交接时，禁止使用 `skip_review: true`。
+- `orchestrator_replan`（Executor）：提交 `reason`、`summary`、可选 `kind`（`replan` 默认；到达 `stage_gate` 时用 `stage_complete`）、可选 `evidence`（原始测量/产物/截图路径）、可选 `open_items`（未达标或待决项），把控制权交回 Planner；原计划与锁定验收条件保留到下一次成功 handoff。
 
 如果调用者与当前角色不符、计划为空、参数超限或交接预算用完，工具会返回错误而不切换模型。
 
@@ -61,7 +61,8 @@ DeepSeek Harness（DSH）的双模型 Planner / Executor 编排插件。它在**
 
 - **交接预算**：每个 turn 最多 6 次成功 handoff（`maxHandoffsPerTurn`）。达到上限时 handoff 工具拒绝继续，要求 Planner 向用户说明卡点；新的 `turn/start` 重置预算。
 - **自动复核**：`autoReview`（默认开）且当前 handoff 未标记 `skip_review`，且手边没有已投递但尚未落账的复核消息时，Executor 停止后切回 Planner，并通过 `agent.steer` 让同一个 turn 继续。复核消息落为 `user/message` 后锁存；下一次成功 handoff 或新 turn 再解锁，避免重复复核死亡循环。复核步的运行时上下文会标出 `reviewing: yes`：消息尚未落账时由 live 的 `reviewPending` 补位，落账后由 projection 的 `reviewLatch` 接续。
-- **摩擦回退**：默认连续 2 个失败的执行工具结果（`frictionThreshold`）会把下一步切回 Planner，并注入一条带错误统计的用户消息。错误计数唯一来自 projection 的 `consecutiveErrorResults`，因此重启、暂停后与显示一致；插件不维护第二份计数。控制工具（handoff / replan）自身的误用拒绝不计入执行失败。在消息真正被会话接受前，用内存标记防止并行工具批次重复注入；接受后由 projection 的 `frictionLatch` 持久防重，下一次成功 handoff 清除。触发时当前 Executor 步里尚未执行的兄弟工具调用仍按 Executor 身份收尾（见下方只读护栏与状态存储说明）。
+- **摩擦回退与结构化退出码**：默认连续 2 个失败的执行工具结果（`frictionThreshold`）会把下一步切回 Planner，并注入一条带错误统计的用户消息。除 `isError` / `error` 外，插件还通过共享分类器（`src/tool-result.js`）读取 Host 在 `tool/result` 中提供的**结构化** `exitCode`/`exit_code` 与 `jobId`/`job_id`/`terminalId`（绝不靠正则猜 stdout 文本）：预期非零退出码（`expectedExitCode: true` 或在 `allowed_exit_codes` 内）不算失败，同一失败 `jobId` 的重复通知只计一次，实时计数与会话重放完全一致；退出码为 0 但业务指标超标属于验收问题（走锁定条件与阶段复核，不混入摩擦计数）。错误计数唯一来自 projection 的 `consecutiveErrorResults`，因此重启、暂停后与显示一致；插件不维护第二份计数。控制工具（handoff / replan）自身的误用拒绝不计入执行失败。在消息真正被会话接受前，用内存标记防止并行工具批次重复注入；接受后由 projection 的 `frictionLatch` 持久防重，下一次成功 handoff 清除。触发时当前 Executor 步里尚未执行的兄弟工具调用仍按 Executor 身份收尾（见下方只读护栏与状态存储说明）。
+- **跨交接约束锁定与反顺从复核**：Planner 在 `orchestrator_handoff` 提交的 `acceptance_criteria`、`max_candidates`、`waivers` 及 Executor 交回的 `open_items` 会跨交接（以及跨存在未决项的新回合）持久保留并在 `<orchestrator_state>` 中固定回显。放宽/删除锁定条件或提高 `max_candidates` 必须附带显式 `waivers` 记录，否则工具层拒绝交接。`buildReviewMessage()` 与 `buildCheckpointMessage()` 均要求 Planner 把 Executor 的“建议保留/通过”视为未验证主张，独立对最终候选做只读证据核验（视觉任务须核对最终对比图）。若当前 Host 尚未在 `tool/result` 上透出结构化 `exitCode`/`jobId`，插件不会报错，仅按 `isError` 判定；需 Host 补齐对应字段后即可自动启用非零退出码识别与按作业去重。
 - **压缩失败**：若 `turn/end` 的错误码为 `MODEL_SWITCH_COMPACTION_FAILED`，projection 置 `halted` 并保留计划/交接计数；live 监听器尝试选回 `lastUsed` 模型。`/orchestrator on`（复用已保存路由）会清除暂停状态。
 - **手动切换**：任一时刻用户通过原生模型选择器切到不属于已保存 Planner/Executor 的模型时，会话进入 `suspended`。选回任一路由后恢复；`/on` 会明确重新选择 Planner。
 - **校验**：`/orchestrator on` 会调用 `ctx.llm.resolveModelInfo` 检查两个路由的 `contextWindow`；指定了 effort 时还检查该模型声明了该 effort。缺失或无效时拒绝启用。Executor 的 contextWindow 小于 Planner 时给出警告但不阻止启用。

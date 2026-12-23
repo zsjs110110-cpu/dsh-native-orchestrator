@@ -964,3 +964,144 @@ test('removing an agent drops its registrations without affecting another sessio
   assert.equal(h.state(other).enabled, false)
   assert.deepEqual(h.warnings(), [])
 })
+
+test('issue #3: locked criteria require explicit waivers and block skip_review bypasses across turns', async () => {
+  const { h, root } = await boot()
+  await enable(h, root)
+  h.requestHeader(root)
+
+  let run = await h.runTool(root, TOOL_HANDOFF, {
+    plan: '1. Save diagnostics. 2. Test at most 2 candidates.',
+    acceptance_criteria: ['count <= 100', 'save diagnostics before editing'],
+    max_candidates: 2,
+    stage_gate: 'after baseline measurement',
+  })
+  assert.equal(run.ok, true, run.error?.message)
+  h.requestHeader(root)
+  assert.match(contextOf(root), /stage_gate: after baseline measurement/)
+  assert.match(contextOf(root), /count <= 100/)
+
+  // Domain metric exceeds threshold while tool exits 0 -> must NOT count as a tool error.
+  const metricExec = { agent: root, name: 'bash', callId: 'call-metric', arguments: { command: 'scan' } }
+  const metricResult = { isError: false, exitCode: 0, value: '{"count":101}', content: [] }
+  const metricListeners = [...(root._internal.bus.get('tools/result') ?? [])]
+  for (const fn of metricListeners) fn(metricExec, metricResult)
+  h.append(root, 'tool/result', {
+    message: { toolCallId: 'call-metric', isError: false, content: [] },
+    exitCode: 0,
+  })
+  assert.equal(h.state(root).consecutiveErrorResults, 0)
+
+  // Executor explicitly hands back at stage gate with raw evidence and open_items.
+  run = await h.runTool(root, TOOL_REPLAN, {
+    kind: 'stage_complete',
+    reason: 'baseline scan complete',
+    summary: 'count=101, recommend keep',
+    evidence: ['report.json', 'compare.png'],
+    open_items: ['count=101 exceeds <= 100'],
+  })
+  assert.equal(run.ok, true, run.error?.message)
+  assert.match(run.value, /Kind: stage_complete/)
+  assert.match(run.value, /Evidence: report\.json, compare\.png/)
+  assert.match(run.value, /Open items: count=101 exceeds <= 100/)
+  h.requestHeader(root)
+
+  // Dropping a locked criterion without waiver is rejected.
+  run = await h.runTool(root, TOOL_HANDOFF, {
+    plan: 'Proceed anyway.',
+    acceptance_criteria: ['save diagnostics before editing'],
+  })
+  assert.equal(run.ok, false)
+  assert.match(run.error.message, /Cannot drop locked acceptance_criteria/)
+
+  // Raising max_candidates without waiver is rejected.
+  run = await h.runTool(root, TOOL_HANDOFF, {
+    plan: 'Generate a third candidate.',
+    max_candidates: 3,
+  })
+  assert.equal(run.ok, false)
+  assert.match(run.error.message, /Cannot raise max_candidates/)
+
+  // skip_review: true is rejected while criteria/open items/prior handoffs are active.
+  run = await h.runTool(root, TOOL_HANDOFF, {
+    plan: 'Wrap up silently.',
+    skip_review: true,
+  })
+  assert.equal(run.ok, false)
+  assert.match(run.error.message, /skip_review: true is not allowed/)
+
+  // Supplying an explicit waiver succeeds and stays visible across compaction.
+  run = await h.runTool(root, TOOL_HANDOFF, {
+    plan: 'Document exception and finalize.',
+    acceptance_criteria: ['save diagnostics before editing'],
+    waivers: [{
+      criterion: 'count <= 100',
+      baseline: '100',
+      observed: '101',
+      reason: 'verified reused UV island',
+      evidence: 'diff.png',
+    }],
+  })
+  assert.equal(run.ok, true, run.error?.message)
+  h.requestHeader(root)
+  h.append(root, 'compaction/summary', {})
+  const ctxAfterCompact = contextOf(root)
+  assert.match(ctxAfterCompact, /locked_criteria:\n- count <= 100\n- save diagnostics before editing/)
+  assert.match(ctxAfterCompact, /waivers:\n- count <= 100: baseline=100, observed=101/)
+  assert.match(ctxAfterCompact, /open_items:\n- count=101 exceeds <= 100/)
+
+  // Turn 2 wrap-up still cannot skip review while open_items remain unresolved.
+  h.startTurn(root)
+  h.requestHeader(root)
+  h.claimUserMessage(root)
+  run = await h.runTool(root, TOOL_HANDOFF, {
+    plan: 'Try skipping review in turn 2.',
+    skip_review: true,
+  })
+  assert.equal(run.ok, false)
+  assert.match(run.error.message, /skip_review: true is not allowed/)
+  assert.deepEqual(h.warnings(), [])
+})
+
+test('issue #3: non-zero exit codes with isError=false honor allowed_exit_codes and deduplicate by jobId', async () => {
+  const { h, root } = await boot({ frictionThreshold: 2 })
+  await enable(h, root)
+  h.requestHeader(root)
+  const run = await h.runTool(root, TOOL_HANDOFF, {
+    plan: 'Run inspection commands.',
+    allowed_exit_codes: [2],
+  })
+  assert.equal(run.ok, true, run.error?.message)
+  h.requestHeader(root)
+
+  const emitToolResult = (callId, exitCode, jobId) => {
+    const exec = { agent: root, name: 'pwsh', callId, arguments: { command: 'test' } }
+    const result = { isError: false, exitCode, jobId, content: [] }
+    for (const fn of [...(root._internal.bus.get('tools/result') ?? [])]) fn(exec, result)
+    h.append(root, 'tool/result', {
+      message: { toolCallId: callId, isError: false, content: [] },
+      exitCode,
+      jobId,
+    })
+  }
+
+  // Expected non-zero exit code 2 stays OK.
+  emitToolResult('c-allow', 2, 'job-allow')
+  assert.equal(h.state(root).consecutiveErrorResults, 0)
+  assert.equal(root.injected.length, 0)
+
+  // Unexpected exit code 1 with duplicate jobId notifications counts only once.
+  emitToolResult('c-fail-1a', 1, 'job-1')
+  emitToolResult('c-fail-1b', 1, 'job-1')
+  assert.equal(h.state(root).consecutiveErrorResults, 1)
+  assert.equal(root.injected.length, 0)
+
+  // A second distinct failing job hits frictionThreshold=2 and returns control to Planner.
+  emitToolResult('c-fail-2', 1, 'job-2')
+  assert.equal(h.state(root).consecutiveErrorResults, 2)
+  assert.equal(root.injected.length, 1)
+  assert.equal(root.injected[0].source.kind, FRICTION_SOURCE)
+  assert.match(root.injected[0].content[0].text, /unexpected non-zero exit codes 2 times in a row/)
+  assert.deepEqual(h.state(root).pending, PLANNER)
+  assert.deepEqual(h.warnings(), [])
+})

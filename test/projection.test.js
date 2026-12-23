@@ -135,10 +135,16 @@ test('initial state is off, empty and safe to expose', () => {
   })
   assert.deepEqual(projection.wire.viewSchema.parse(viewOf(state)), viewOf(state))
   assert.deepEqual(projection.stateSchema.parse(state), state)
-  assert.equal(STATE_VERSION, 6)
+  assert.equal(STATE_VERSION, 7)
   assert.equal(state.compactionEpoch, 0)
   assert.equal(state.executorStepsSinceHandoff, 0)
   assert.equal(state.checkpointLatch, false)
+  assert.deepEqual(state.lockedCriteria, [])
+  assert.equal(state.maxCandidates, null)
+  assert.deepEqual(state.waivers, [])
+  assert.deepEqual(state.openItems, [])
+  assert.deepEqual(state.lastEvidence, [])
+  assert.deepEqual(state.seenFailedJobIds, [])
   assert.deepEqual(projection.init({}, 3), initialOrchestratorState())
 })
 
@@ -278,6 +284,8 @@ test('successful handoff stores the active plan and moves the next role to Execu
     plan: 'Do the work.',
     replanTriggers: ['API differs', 'two failures'],
     skipReview: false,
+    stageGate: null,
+    allowedExitCodes: [],
     epoch: 0,
   })
   assert.equal(state.handoffCount, 1)
@@ -661,4 +669,91 @@ test('executorStepsSinceHandoff counts tool-bearing Executor steps, not request 
   state = withHandoff(state, 'h2', '2. Revised plan.')
   assert.equal(state.checkpointLatch, false)
   assert.equal(state.executorStepsSinceHandoff, 0)
+})
+
+test('locked criteria, waivers, open items and exit-code deduplication replay consistently', () => {
+  const events = [
+    commandRun('c1', 'on planner=openai/gpt-5@high executor=anthropic/claude-sonnet@medium'),
+    { type: 'model/selection', data: PLANNER },
+    commandDone('c1'),
+    header(PLANNER, { effortInConfig: PLANNER.reasoningEffort }),
+    toolCall('h1', TOOL_HANDOFF, {
+      plan: '1. Save baseline diagnostics. 2. Test up to 2 candidates.',
+      acceptance_criteria: ['count <= 100', 'save diagnostics before editing'],
+      max_candidates: 2,
+      stage_gate: 'after baseline scan',
+      allowed_exit_codes: [2],
+    }),
+    { type: 'model/selection', data: EXECUTOR },
+    toolResult('h1'),
+    header(EXECUTOR, { effortInConfig: EXECUTOR.reasoningEffort }),
+    // Expected non-zero exit code 2 (allowed) stays OK.
+    {
+      type: 'tool/result',
+      data: { message: { toolCallId: 'cmd-allowed', isError: false, content: [] }, exitCode: 2, jobId: 'j-ok' },
+    },
+    // Domain result exitCode 0 with count=101 is not a tool/process failure.
+    {
+      type: 'tool/result',
+      data: { message: { toolCallId: 'cmd-metric', isError: false, content: [] }, exitCode: 0, jobId: 'j-metric' },
+    },
+    // Unexpected exitCode 1 with isError=false, reported twice for the same jobId -> counted once.
+    {
+      type: 'tool/result',
+      data: { message: { toolCallId: 'cmd-fail-1a', isError: false, content: [] }, exitCode: 1, jobId: 'j-1' },
+    },
+    {
+      type: 'tool/result',
+      data: { message: { toolCallId: 'cmd-fail-1b', isError: false, content: [] }, exitCode: 1, jobId: 'j-1' },
+    },
+    toolCall('r1', TOOL_REPLAN, {
+      kind: 'stage_complete',
+      reason: 'scan finished',
+      summary: 'count=101, recommend keep',
+      evidence: ['report.json'],
+      open_items: ['count=101 exceeds <= 100'],
+    }),
+    { type: 'model/selection', data: PLANNER },
+    toolResult('r1'),
+    header(PLANNER, { effortInConfig: PLANNER.reasoningEffort }),
+    toolCall('h2', TOOL_HANDOFF, {
+      plan: '1. Proceed with documented exception.',
+      waivers: [{
+        criterion: 'count <= 100',
+        baseline: '100',
+        observed: '101',
+        reason: 'verified reused island',
+        evidence: 'diff.png',
+      }],
+    }),
+    { type: 'model/selection', data: EXECUTOR },
+    toolResult('h2'),
+    // Turn 2 starts while openItems is still unresolved -> locked state carries over.
+    { type: 'turn/start', data: { turn: 2 } },
+  ]
+
+  let state = initialOrchestratorState()
+  for (const event of events) {
+    state = applyOrchestratorEvent(state, event)
+  }
+  const replayed = events.reduce(applyOrchestratorEvent, initialOrchestratorState())
+  assert.deepEqual(state, replayed)
+  assert.deepEqual(state.lockedCriteria, ['count <= 100', 'save diagnostics before editing'])
+  assert.equal(state.maxCandidates, 2)
+  assert.equal(state.waivers.length, 1)
+  assert.deepEqual(state.openItems, ['count=101 exceeds <= 100'])
+  assert.deepEqual(state.lastEvidence, ['report.json'])
+
+  // Once Planner resolves open items and completes a clean turn, the next turn starts fresh.
+  state = applyAll(state, [
+    header(PLANNER, { effortInConfig: PLANNER.reasoningEffort }),
+    toolCall('h3', TOOL_HANDOFF, { plan: 'Wrap up.', clear_open_items: true }),
+    { type: 'model/selection', data: EXECUTOR },
+    toolResult('h3'),
+    { type: 'turn/start', data: { turn: 3 } },
+  ])
+  assert.deepEqual(state.openItems, [])
+  assert.deepEqual(state.lockedCriteria, [])
+  assert.equal(state.maxCandidates, null)
+  assert.deepEqual(state.waivers, [])
 })

@@ -4,7 +4,6 @@ import {
   CHECKPOINT_SOURCE,
   COMMAND_NAME,
   FRICTION_SOURCE,
-  PLANNER_READ_ONLY_CODE,
   REVIEW_SOURCE,
   TOOL_HANDOFF,
   TOOL_REPLAN,
@@ -32,6 +31,7 @@ import {
 } from './protocol.js'
 import { evaluatePlannerToolAccess, isPlannerGuardedStep } from './planner-guard.js'
 import { normalizeHandoffArgs, normalizeReplanArgs } from './tool-args.js'
+import { classifyToolResult } from './tool-result.js'
 
 export const inject = ['agents', 'commands', 'llm', 'sessionProjections']
 
@@ -142,7 +142,8 @@ export async function apply(ctx, rawConfig) {
       description: [
         'Planner only. Record a compact executable plan (goal, constraints, steps, verification) and hand the next step to Executor.',
         'Use only for work that needs workspace changes; questions and final reviews answer directly.',
-        'Set skip_review only for low-risk, fully specified mechanical edits with an obvious check.',
+        'Locked acceptance_criteria and max_candidates persist across handoffs; relaxing or dropping one requires an explicit waivers entry.',
+        'Set skip_review only for low-risk, fully specified mechanical edits with no active criteria, waivers, open items, or prior handoffs.',
       ].join(' '),
       parameters: {
         type: 'object',
@@ -156,9 +157,48 @@ export async function apply(ctx, rawConfig) {
             items: { type: 'string' },
             description: 'Concrete conditions that must stop Executor and return control to Planner.',
           },
+          acceptance_criteria: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional measurable constraints locked across handoffs until explicitly waived.',
+          },
+          max_candidates: {
+            type: 'integer',
+            minimum: 1,
+            description: 'Optional maximum number of candidate attempts allowed before explicit waiver.',
+          },
+          waivers: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                criterion: { type: 'string' },
+                baseline: { type: 'string' },
+                observed: { type: 'string' },
+                reason: { type: 'string' },
+                evidence: { type: 'string' },
+              },
+              required: ['criterion', 'baseline', 'observed', 'reason'],
+              additionalProperties: false,
+            },
+            description: 'Explicit justifications required when relaxing or dropping a locked criterion or max_candidates.',
+          },
+          stage_gate: {
+            type: 'string',
+            description: 'Optional milestone telling Executor to stop and return via orchestrator_replan(kind="stage_complete").',
+          },
+          allowed_exit_codes: {
+            type: 'array',
+            items: { type: 'integer' },
+            description: 'Optional non-zero process exit codes treated as expected (not friction failures).',
+          },
+          clear_open_items: {
+            type: 'boolean',
+            description: 'Set true only after Planner has explicitly resolved or waived all prior open_items.',
+          },
           skip_review: {
             type: 'boolean',
-            description: 'Skip automatic Planner review after Executor finishes. Only for low-risk mechanical edits with an obvious check.',
+            description: 'Skip automatic Planner review after Executor finishes. Forbidden when acceptance criteria, waivers, open items, or prior handoffs are active.',
           },
         },
         required: ['plan'],
@@ -188,13 +228,66 @@ export async function apply(ctx, rawConfig) {
               + 'Explain the blocker or the remaining work to the user instead of handing off again.',
           )
         }
+
+        const waivedKeys = new Set(
+          [...(state.waivers ?? []), ...args.waivers]
+            .map(w => w.criterion.trim().toLowerCase()),
+        )
+        if (args.acceptanceCriteriaProvided && (state.lockedCriteria?.length ?? 0) > 0) {
+          const nextKeys = new Set(args.acceptanceCriteria.map(c => c.trim().toLowerCase()))
+          const dropped = state.lockedCriteria.filter((c) => {
+            const k = c.trim().toLowerCase()
+            return !nextKeys.has(k) && !waivedKeys.has(k)
+          })
+          if (dropped.length > 0) {
+            throw new Error(
+              `Cannot drop locked acceptance_criteria without an explicit waiver: ${dropped.join('; ')}. `
+                + 'Keep them in acceptance_criteria or provide waivers entries (criterion, baseline, observed, reason).',
+            )
+          }
+        }
+        if (
+          state.maxCandidates != null
+          && args.maxCandidates != null
+          && args.maxCandidates > state.maxCandidates
+          && !waivedKeys.has('max_candidates')
+        ) {
+          throw new Error(
+            `Cannot raise max_candidates from ${state.maxCandidates} to ${args.maxCandidates} without a waiver for "max_candidates".`,
+          )
+        }
+
+        const effectiveCriteriaCount = (state.lockedCriteria?.length ?? 0) + args.acceptanceCriteria.length
+        const effectiveWaiversCount = (state.waivers?.length ?? 0) + args.waivers.length
+        const effectiveOpenItemsCount = args.clearOpenItems ? 0 : (state.openItems?.length ?? 0)
+        if (
+          args.skipReview === true
+          && (
+            effectiveCriteriaCount > 0
+            || effectiveWaiversCount > 0
+            || effectiveOpenItemsCount > 0
+            || state.maxCandidates != null
+            || args.maxCandidates != null
+          )
+        ) {
+          throw new Error(
+            'skip_review: true is not allowed when acceptance criteria, waivers, open items, or max_candidates are active; keep skip_review false so Planner verifies the final evidence.',
+          )
+        }
+
         try {
           selectModel(agent, state.executor)
         } catch (error) {
           throw new Error(`could not select Executor: ${errorMessage(error)}`)
         }
+        const notes = []
+        if (args.acceptanceCriteria.length > 0) notes.push(`criteria +${args.acceptanceCriteria.length}`)
+        if (args.maxCandidates != null) notes.push(`max_candidates=${args.maxCandidates}`)
+        if (args.waivers.length > 0) notes.push(`waivers +${args.waivers.length}`)
+        if (args.stageGate) notes.push(`stage_gate="${args.stageGate}"`)
+        const suffix = notes.length > 0 ? ` (${notes.join(', ')})` : ''
         return (
-          `Plan recorded. Executor will take the next step. `
+          `Plan recorded${suffix}. Executor will take the next step. `
             + `Handoffs this turn: ${state.handoffCount + 1}/${config.maxHandoffsPerTurn}.`
         )
       },
@@ -203,20 +296,35 @@ export async function apply(ctx, rawConfig) {
     const replan = {
       name: TOOL_REPLAN,
       description: [
-        'Executor only. Stop and return control to Planner for replanning.',
-        'Call when a replan trigger occurs, an assumption fails, or the planned steps are no longer viable.',
-        'Give a concise reason and summarize the work done, failures, evidence, and current workspace state.',
+        'Executor only. Stop and return control to Planner for review or replanning.',
+        'Call with kind="stage_complete" when reaching a stage_gate milestone, or kind="replan" when a trigger fires, an assumption fails, or the planned steps are no longer viable.',
+        'Give a concise reason, summarize the work and current state, and attach evidence paths and any open_items.',
       ].join(' '),
       parameters: {
         type: 'object',
         properties: {
+          kind: {
+            type: 'string',
+            enum: ['replan', 'stage_complete'],
+            description: 'Use "stage_complete" for planned stage gates; default "replan" for blockers/deviations.',
+          },
           reason: {
             type: 'string',
-            description: 'Why planning must be redone.',
+            description: 'Why control is returning to Planner.',
           },
           summary: {
             type: 'string',
-            description: 'Work done, failures, evidence, and current workspace state.',
+            description: 'Work done, raw measurements, failures, evidence, and current workspace state.',
+          },
+          evidence: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional artifact, measurement, or screenshot paths for Planner to inspect.',
+          },
+          open_items: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional unresolved gaps or unmet criteria that must stay visible to Planner.',
           },
         },
         required: ['reason', 'summary'],
@@ -246,11 +354,18 @@ export async function apply(ctx, rawConfig) {
           throw new Error(`could not select Planner: ${errorMessage(error)}`)
         }
         record.midStepPlannerSwitch = false
-        return [
-          'Control returned to Planner for replanning. The previous plan is preserved for revision.',
+        record.stepFailedJobIds.clear()
+        const lines = [
+          args.kind === 'stage_complete'
+            ? 'Control returned to Planner for stage review. The active plan and locked criteria are preserved.'
+            : 'Control returned to Planner for replanning. The previous plan is preserved for revision.',
+          `Kind: ${args.kind}`,
           `Reason: ${args.reason}`,
           `Summary: ${args.summary}`,
-        ].join('\n')
+        ]
+        if (args.evidence.length > 0) lines.push(`Evidence: ${args.evidence.join(', ')}`)
+        if (args.openItems.length > 0) lines.push(`Open items: ${args.openItems.join('; ')}`)
+        return lines.join('\n')
       },
     }
 
@@ -372,6 +487,7 @@ export async function apply(ctx, rawConfig) {
         record.reviewPending = false
         record.checkpointPending = false
         record.midStepPlannerSwitch = false
+        record.stepFailedJobIds.clear()
         record.resetCommandId = null
         // Do not switch models here: session/event is published while the
         // SessionStore forbids reentrant appends. A new turn's user message is
@@ -381,6 +497,7 @@ export async function apply(ctx, rawConfig) {
         record.reviewPending = false
         record.checkpointPending = false
         record.midStepPlannerSwitch = false
+        record.stepFailedJobIds.clear()
         const failure = event.data?.reason?.kind === 'error' ? event.data.reason.error : null
         if (
           state.halted
@@ -403,6 +520,7 @@ export async function apply(ctx, rawConfig) {
         }
       } else if (event?.type === 'step/start' || event?.type === 'step/end' || event?.type === 'request/header') {
         record.midStepPlannerSwitch = false
+        record.stepFailedJobIds.clear()
       } else if (event?.type === 'user/message') {
         const kind = event.data?.source?.kind
         if (kind === REVIEW_SOURCE) record.reviewPending = false
@@ -475,7 +593,7 @@ export async function apply(ctx, rawConfig) {
     try {
       agent.inject(
         makeUserMessage(
-          buildCheckpointMessage(completed, config.maxExecutorStepsPerHandoff),
+          buildCheckpointMessage(completed, config.maxExecutorStepsPerHandoff, state),
           CHECKPOINT_SOURCE,
         ),
       )
@@ -499,21 +617,35 @@ export async function apply(ctx, rawConfig) {
 
       if (maybeScheduleExecutorCheckpoint(agent, record, exec, state)) return
 
-      const failed = result?.isError === true
-      if (!failed) {
-        if (exec?.name === TOOL_HANDOFF) {
+      const isControlTool = exec?.name === TOOL_HANDOFF || exec?.name === TOOL_REPLAN
+      const seenJobIds = [
+        ...(state.seenFailedJobIds ?? []),
+        ...record.stepFailedJobIds,
+      ]
+      const classification = classifyToolResult(result, {
+        isControlTool,
+        allowedExitCodes: state.activePlan?.allowedExitCodes ?? [],
+        seenFailedJobIds: seenJobIds,
+      })
+
+      if (classification.outcome === 'ok') {
+        return
+      }
+      if (classification.outcome === 'ignored') {
+        if (exec?.name === TOOL_HANDOFF && result?.isError !== true && result?.error == null) {
           record.frictionLatched = false
           record.checkpointPending = false
           record.midStepPlannerSwitch = false
+          record.stepFailedJobIds.clear()
         }
         return
       }
-      if (exec?.name === TOOL_HANDOFF || exec?.name === TOOL_REPLAN) return
-      if (
-        result?.error?.code === PLANNER_READ_ONLY_CODE
-        || result?.error?.info?.code === PLANNER_READ_ONLY_CODE
-      ) {
+      if (classification.outcome === 'duplicate_failure') {
         return
+      }
+
+      if (classification.jobId != null) {
+        record.stepFailedJobIds.add(classification.jobId)
       }
 
       if (record.frictionLatched) return
@@ -535,7 +667,7 @@ export async function apply(ctx, rawConfig) {
       try {
         agent.inject(
           makeUserMessage(
-            buildFrictionMessage(streak, config.frictionThreshold),
+            buildFrictionMessage(streak, config.frictionThreshold, classification.failureKind),
             FRICTION_SOURCE,
           ),
         )
@@ -556,9 +688,12 @@ export async function apply(ctx, rawConfig) {
       if (lastRoleOf(state) !== 'executor' || nextRoleOf(state) !== 'executor') return
 
       const plan = state.activePlan
+      const hasUnresolvedGuard = (state.lockedCriteria?.length ?? 0) > 0
+        || (state.waivers?.length ?? 0) > 0
+        || (state.openItems?.length ?? 0) > 0
       const shouldReview = config.autoReview
         && plan != null
-        && !plan.skipReview
+        && (!plan.skipReview || hasUnresolvedGuard)
         && !state.reviewLatch
         && !record.reviewPending
 
@@ -569,7 +704,7 @@ export async function apply(ctx, rawConfig) {
           return
         }
         try {
-          agent.steer(makeUserMessage(buildReviewMessage(), REVIEW_SOURCE))
+          agent.steer(makeUserMessage(buildReviewMessage(state), REVIEW_SOURCE))
         } catch (error) {
           record.reviewPending = false
           warn('could not steer Planner for automatic review', error)
@@ -597,6 +732,7 @@ export async function apply(ctx, rawConfig) {
       reviewPending: false,
       checkpointPending: false,
       midStepPlannerSwitch: false,
+      stepFailedJobIds: new Set(),
       resetCommandId: null,
     }
     records.set(agent.id, record)

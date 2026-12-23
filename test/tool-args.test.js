@@ -8,15 +8,49 @@ test('handoff arguments are trimmed and defaulted', () => {
     plan: 'do it',
     replanTriggers: [],
     skipReview: false,
+    acceptanceCriteria: [],
+    acceptanceCriteriaProvided: false,
+    maxCandidates: null,
+    waivers: [],
+    stageGate: null,
+    allowedExitCodes: [],
+    allowedExitCodesProvided: false,
+    clearOpenItems: false,
   })
   assert.deepEqual(normalizeHandoffArgs({
     plan: '1. inspect\n2. change\n3. test',
     replan_triggers: [' API differs ', '', 'two failures'],
+    acceptance_criteria: [' count <= 100 ', 'count <= 100', ' save baseline '],
+    max_candidates: 2,
+    waivers: [{
+      criterion: ' count <= 100 ',
+      baseline: ' 100 ',
+      observed: ' 101 ',
+      reason: ' reused island ',
+      evidence: ' diff.png ',
+    }],
+    stage_gate: ' after baseline scan ',
+    allowed_exit_codes: [1, 1, 2],
+    clear_open_items: true,
     skip_review: true,
   }), {
     plan: '1. inspect\n2. change\n3. test',
     replanTriggers: ['API differs', 'two failures'],
     skipReview: true,
+    acceptanceCriteria: ['count <= 100', 'save baseline'],
+    acceptanceCriteriaProvided: true,
+    maxCandidates: 2,
+    waivers: [{
+      criterion: 'count <= 100',
+      baseline: '100',
+      observed: '101',
+      reason: 'reused island',
+      evidence: 'diff.png',
+    }],
+    stageGate: 'after baseline scan',
+    allowedExitCodes: [1, 2],
+    allowedExitCodesProvided: true,
+    clearOpenItems: true,
   })
 })
 
@@ -33,16 +67,39 @@ test('handoff arguments reject invalid values', () => {
     replan_triggers: Array.from({ length: LIMITS.triggers + 1 }, (_, i) => `t${i}`),
   }))
   assert.throws(() => normalizeHandoffArgs({ plan: 'x', skip_review: 'yes' }))
+  assert.throws(() => normalizeHandoffArgs({ plan: 'x', max_candidates: 0 }))
+  assert.throws(() => normalizeHandoffArgs({ plan: 'x', max_candidates: LIMITS.maxCandidates + 1 }))
+  assert.throws(() => normalizeHandoffArgs({ plan: 'x', allowed_exit_codes: [0] }))
+  assert.throws(() => normalizeHandoffArgs({ plan: 'x', waivers: [{ criterion: 'c', baseline: '1', observed: '2' }] }))
+  assert.throws(() => normalizeHandoffArgs({ plan: 'x', stage_gate: 123 }))
+  assert.throws(() => normalizeHandoffArgs({ plan: 'x', clear_open_items: 'yes' }))
 })
 
 test('replan arguments validate both required strings', () => {
   assert.deepEqual(normalizeReplanArgs({ reason: ' blocked ', summary: ' did X; saw Y ' }), {
     reason: 'blocked',
     summary: 'did X; saw Y',
+    kind: 'replan',
+    evidence: [],
+    openItems: [],
+  })
+  assert.deepEqual(normalizeReplanArgs({
+    kind: 'stage_complete',
+    reason: ' scan done ',
+    summary: ' count=101 ',
+    evidence: [' report.json ', 'report.json'],
+    open_items: [' count=101 exceeds <=100 '],
+  }), {
+    reason: 'scan done',
+    summary: 'count=101',
+    kind: 'stage_complete',
+    evidence: ['report.json'],
+    openItems: ['count=101 exceeds <=100'],
   })
   assert.throws(() => normalizeReplanArgs(null))
   assert.throws(() => normalizeReplanArgs({ reason: '', summary: 'x' }))
   assert.throws(() => normalizeReplanArgs({ reason: 'x', summary: '  ' }))
+  assert.throws(() => normalizeReplanArgs({ reason: 'x', summary: 'y', kind: 'invalid' }))
   assert.throws(() => normalizeReplanArgs({ reason: 'x'.repeat(LIMITS.reason + 1), summary: 'x' }))
   assert.throws(() => normalizeReplanArgs({ reason: 'x', summary: 'x'.repeat(LIMITS.summary + 1) }))
 })
