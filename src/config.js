@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 export const DEFAULT_CONFIG = Object.freeze({
   autoReview: true,
   maxHandoffsPerTurn: 6,
@@ -81,3 +83,28 @@ export function normalizeConfig(raw) {
     ),
   })
 }
+
+/**
+ * Runtime schema shown to DSH and used by ConfigEditor before a profile write.
+ * `normalizeConfig` remains the single source of truth for defaults and
+ * trimming; this schema mirrors its accepted shapes so the editor can reject
+ * invalid profile patches before they are persisted.
+ */
+export const Config = z.preprocess(
+  value => (value == null ? {} : value),
+  z.object({
+    autoReview: z.boolean().nullish().transform(value => value ?? DEFAULT_CONFIG.autoReview),
+    maxHandoffsPerTurn: z.number().int().positive().nullish()
+      .transform(value => value ?? DEFAULT_CONFIG.maxHandoffsPerTurn),
+    frictionThreshold: z.number().int().positive().nullish()
+      .transform(value => value ?? DEFAULT_CONFIG.frictionThreshold),
+    enforcePlannerReadOnly: z.boolean().nullish()
+      .transform(value => value ?? DEFAULT_CONFIG.enforcePlannerReadOnly),
+    maxExecutorStepsPerHandoff: z.number().int().nonnegative().nullish()
+      .transform(value => value ?? DEFAULT_CONFIG.maxExecutorStepsPerHandoff),
+    returnToPlannerOnUserMessage: z.boolean().nullish()
+      .transform(value => value ?? DEFAULT_CONFIG.returnToPlannerOnUserMessage),
+    plannerAllowedTools: z.array(z.string().trim().min(1)).nullish()
+      .transform(value => value ?? DEFAULT_CONFIG.plannerAllowedTools),
+  }).passthrough(),
+)

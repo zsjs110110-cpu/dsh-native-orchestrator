@@ -25,10 +25,8 @@ const BLOCKED_TOOL_NAMES = new Set([
   'terminal_close',
   // Other mutating DSH built-in tools
   'document_convert',
-  'create_goal',
   'schedule_create',
   'schedule_edit',
-  'update_goal',
   'team_task_update',
   'job_kill',
   'subagent',
@@ -579,12 +577,18 @@ export function isReadOnlyShellCommand(command) {
   return true
 }
 
-function makeDenial(toolName, detail) {
+function makeDenial(toolName, detail, options = {}) {
+  const budgetExhausted = options.budgetExhausted === true
+  const shellHint = options.shell === true
+    ? ' Use read/glob/grep for file inspection; the conservative shell allowlist does not support variable assignments, script blocks, subexpressions, or redirection.'
+    : ''
+  const actionHint = budgetExhausted
+    ? `This turn's handoff budget is exhausted, so do not call ${TOOL_HANDOFF}. Finish by reporting what is done and what remains to the user; if a persistent DSH goal tool is available, Planner may call create_goal to continue in a new goal round.`
+    : `You are in the Planner step; finish read-only inspection and call ${TOOL_HANDOFF} with an executable plan for Executor.`
   const suffix = detail ? ` (${detail})` : ''
   return {
     reason:
-      `Planner read-only guard blocked "${toolName}"${suffix}. `
-      + `You are in the Planner step; finish read-only inspection and call ${TOOL_HANDOFF} with an executable plan for Executor.`,
+      `Planner read-only guard blocked "${toolName}"${suffix}. ${actionHint}${shellHint}`,
     info: {
       name: PLANNER_READ_ONLY_ERROR_NAME,
       code: PLANNER_READ_ONLY_CODE,
@@ -596,28 +600,39 @@ function makeDenial(toolName, detail) {
  * Evaluate whether a tool call is permitted during a guarded Planner step.
  * Returns null if allowed, or { reason, info } if denied.
  */
-export function evaluatePlannerToolAccess(exec, allowedTools = []) {
+export function evaluatePlannerToolAccess(exec, allowedTools = [], context = {}) {
   const name = String(exec?.name ?? '')
   if (!name) return null
   if (name === TOOL_HANDOFF || name === TOOL_REPLAN) return null
+  const budgetExhausted = context.budgetExhausted === true
+
+  // Goal management does not change the workspace, and DSH itself enforces
+  // whether the current turn may create or edit a goal. Allow it so a Planner
+  // that has used its handoff budget can persist unfinished work instead of
+  // promising a next turn that will never start by itself.
+  if (name === 'update_goal') return null
+  if (name === 'create_goal') {
+    if (budgetExhausted) return null
+    return makeDenial(name, 'only available to Planner when the handoff budget is exhausted')
+  }
 
   if (BLOCKED_TOOL_NAMES.has(name)) {
-    return makeDenial(name, 'workspace or state mutation')
+    return makeDenial(name, 'workspace or state mutation', { budgetExhausted })
   }
 
   if (name === 'str_replace_editor') {
     const command = exec?.arguments?.command
     if (command === 'view') return null
-    return makeDenial(name, `command "${String(command ?? '')}" is not read-only`)
+    return makeDenial(name, `command "${String(command ?? '')}" is not read-only`, { budgetExhausted })
   }
 
   if (SHELL_TOOL_NAMES.has(name)) {
     const cmd = exec?.arguments?.command ?? exec?.arguments?.cmd ?? exec?.arguments?.CommandLine
     if (isReadOnlyShellCommand(cmd)) return null
-    return makeDenial(name, 'command is not in the read-only allowlist')
+    return makeDenial(name, 'command is not in the read-only allowlist', { budgetExhausted, shell: true })
   }
 
   if (READ_ONLY_TOOL_NAMES.has(name)) return null
   if (Array.isArray(allowedTools) && allowedTools.includes(name)) return null
-  return makeDenial(name, 'tool is not in the Planner read-only allowlist')
+  return makeDenial(name, 'tool is not in the Planner read-only allowlist', { budgetExhausted })
 }

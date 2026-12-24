@@ -13,10 +13,12 @@ import {
 } from './routes.js'
 import { normalizeHandoffArgs, normalizeReplanArgs } from './tool-args.js'
 import { classifyToolResult } from './tool-result.js'
+import { DEFAULT_CONFIG } from './config.js'
 
 export const PROJECTION_KEY = 'orchestrator'
-export const STATE_VERSION = 7
+export const STATE_VERSION = 8
 const MAX_SEEN_FAILED_JOB_IDS = 64
+const MAX_TRACKED_JOB_RUNS = 64
 
 const routeSchema = z.union([
   z.null(),
@@ -77,6 +79,15 @@ const pendingCallSchema = z.object({
   openItems: z.array(z.string()).optional(),
 })
 
+const jobRunSchema = z.object({
+  jobId: z.string().min(1),
+  callId: z.string().nullable(),
+  rootCallId: z.string().nullable(),
+  status: z.string().nullable(),
+  exitCode: z.number().int().nullable(),
+  settled: z.boolean(),
+})
+
 const stateSchema = z.object({
   enabled: z.boolean(),
   planner: routeSchema,
@@ -105,6 +116,10 @@ const stateSchema = z.object({
   openItems: z.array(z.string()),
   lastEvidence: z.array(z.string()),
   seenFailedJobIds: z.array(z.string()),
+  // Durable job lifecycle events are the only replayable place that carries a
+  // shell command's real process result. Keep just enough linkage to attach
+  // its settled exit code to the matching tool/result.
+  jobRuns: z.array(jobRunSchema),
 })
 
 const roleSchema = z.union([z.literal('planner'), z.literal('executor'), z.null()])
@@ -157,6 +172,7 @@ export function initialOrchestratorState() {
     openItems: [],
     lastEvidence: [],
     seenFailedJobIds: [],
+    jobRuns: [],
   }
 }
 
@@ -232,11 +248,74 @@ function appendSeenJobId(existing, jobId) {
     : next
 }
 
+function jobExitCode(data) {
+  if (Number.isSafeInteger(data?.exitCode)) return data.exitCode
+  if (data?.status !== undefined && data?.status !== 'completed') return null
+  // DSH 0.3.0-rc.4 persists the producer's terminal detail but strips its
+  // structured JobOutcome.exitCode. The local job producers document this
+  // canonical detail for completed processes ("exit code: N"), so accept only
+  // that whole-string form. Never scan stdout/stderr.
+  const match = /^\s*exit code:\s*(-?\d+)\s*$/i.exec(String(data?.detail ?? ''))
+  if (match == null) return null
+  const code = Number(match[1])
+  return Number.isSafeInteger(code) ? code : null
+}
+
+function recordJobRun(state, eventType, data) {
+  const jobId = data?.jobId
+  if (typeof jobId !== 'string' || jobId.length === 0) return state
+  const callId = typeof data?.toolCall?.callId === 'string' ? data.toolCall.callId : null
+  const rootCallId = typeof data?.toolCall?.rootCallId === 'string' ? data.toolCall.rootCallId : null
+  const previous = (state.jobRuns ?? []).find(run => run.jobId === jobId)
+  if (callId == null && rootCallId == null && previous === undefined) return state
+
+  let run = previous ?? {
+    jobId,
+    callId,
+    rootCallId,
+    status: null,
+    exitCode: null,
+    settled: false,
+  }
+  if (callId != null && run.callId !== callId) run = { ...run, callId }
+  if (rootCallId != null && run.rootCallId !== rootCallId) run = { ...run, rootCallId }
+
+  if (eventType === 'job/settled') {
+    const exitCode = jobExitCode(data)
+    run = {
+      ...run,
+      status: typeof data.status === 'string' ? data.status : run.status,
+      exitCode: exitCode == null ? run.exitCode : exitCode,
+      settled: true,
+    }
+  }
+  if (previous !== undefined && previous === run) return state
+
+  const rest = (state.jobRuns ?? []).filter(item => item.jobId !== jobId)
+  const jobRuns = [...rest, run]
+  return {
+    ...state,
+    jobRuns: jobRuns.length > MAX_TRACKED_JOB_RUNS
+      ? jobRuns.slice(jobRuns.length - MAX_TRACKED_JOB_RUNS)
+      : jobRuns,
+  }
+}
+
+export function findJobRunForCall(state, callId, rootCallId = null) {
+  let byRoot = null
+  for (let index = (state.jobRuns?.length ?? 0) - 1; index >= 0; index -= 1) {
+    const run = state.jobRuns[index]
+    if (callId != null && run.callId === callId) return run
+    if (rootCallId != null && byRoot === null && run.rootCallId === rootCallId) byRoot = run
+  }
+  return byRoot
+}
+
 /**
  * Pure fold over committed session events. It never reads outside state and
  * never performs a model switch or an injection.
  */
-export function applyOrchestratorEvent(state, event) {
+export function applyOrchestratorEvent(state, event, config = DEFAULT_CONFIG) {
   if (!event || typeof event.type !== 'string') return state
   const data = event.data
 
@@ -293,6 +372,7 @@ export function applyOrchestratorEvent(state, event) {
           openItems: [],
           lastEvidence: [],
           seenFailedJobIds: [],
+          jobRuns: [],
         }
       }
 
@@ -317,6 +397,7 @@ export function applyOrchestratorEvent(state, event) {
           openItems: [],
           lastEvidence: [],
           seenFailedJobIds: [],
+          jobRuns: [],
         }
       }
 
@@ -416,6 +497,10 @@ export function applyOrchestratorEvent(state, event) {
       return { ...state, pendingCalls }
     }
 
+    case 'job/registered':
+    case 'job/settled':
+      return recordJobRun(state, event.type, data)
+
     case 'tool/result': {
       const message = data?.message
       const callId = message?.toolCallId ?? message?.source?.callId
@@ -436,10 +521,13 @@ export function applyOrchestratorEvent(state, event) {
         next = { ...next, executorStepHadToolResult: true }
       }
 
+      const jobRun = findJobRunForCall(state, callId)
       const classification = classifyToolResult(data, {
         isControlTool: false,
         allowedExitCodes: state.activePlan?.allowedExitCodes ?? [],
         seenFailedJobIds: state.seenFailedJobIds ?? [],
+        jobId: jobRun?.jobId ?? null,
+        exitCode: jobRun?.exitCode ?? null,
       })
 
       const isExplicitFailure = data?.message?.isError === true || data?.error != null
@@ -576,7 +664,15 @@ export function applyOrchestratorEvent(state, event) {
     }
 
     case 'turn/start': {
-      const keepUnresolved = (state.openItems?.length ?? 0) > 0
+      const hasOpenItems = (state.openItems?.length ?? 0) > 0
+      // A turn that exhausted its handoff budget is usually unfinished. Keep
+      // the locked acceptance constraints for the next turn unless a review
+      // already confirmed the result. Without this, Turn 2 could silently
+      // drop the Turn 1 acceptance criteria when openItems happened to be empty.
+      const budgetExhaustedWithoutReview = state.activePlan != null
+        && state.handoffCount >= config.maxHandoffsPerTurn
+        && state.reviewLatch !== true
+      const keepUnresolved = hasOpenItems || budgetExhaustedWithoutReview
       return {
         ...state,
         activePlan: null,
@@ -589,7 +685,8 @@ export function applyOrchestratorEvent(state, event) {
         frictionLatch: false,
         checkpointLatch: false,
         pendingCalls: [],
-        openItems: keepUnresolved ? state.openItems : [],
+        jobRuns: [],
+        openItems: hasOpenItems ? state.openItems : [],
         lockedCriteria: keepUnresolved ? state.lockedCriteria : [],
         maxCandidates: keepUnresolved ? state.maxCandidates : null,
         waivers: keepUnresolved ? state.waivers : [],
@@ -667,7 +764,9 @@ export function makeOrchestratorProjection(config) {
     init() {
       return initialOrchestratorState()
     },
-    apply: applyOrchestratorEvent,
+    apply(state, event) {
+      return applyOrchestratorEvent(state, event, config)
+    },
     wire: {
       viewSchema,
       view(state) {

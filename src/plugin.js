@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { normalizeConfig } from './config.js'
+import { Config, normalizeConfig } from './config.js'
 import {
   CHECKPOINT_SOURCE,
   COMMAND_NAME,
@@ -15,6 +15,7 @@ import {
   selectionEquals,
 } from './routes.js'
 import {
+  findJobRunForCall,
   isOrchestratorActive,
   lastRoleOf,
   makeOrchestratorProjection,
@@ -34,6 +35,7 @@ import { normalizeHandoffArgs, normalizeReplanArgs } from './tool-args.js'
 import { classifyToolResult } from './tool-result.js'
 
 export const inject = ['agents', 'commands', 'llm', 'sessionProjections']
+export { Config }
 
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error)
@@ -464,7 +466,9 @@ export async function apply(ctx, rawConfig) {
     if (isFinishingExecutorStep(state, record)) {
       return null
     }
-    return evaluatePlannerToolAccess(exec, config.plannerAllowedTools)
+    return evaluatePlannerToolAccess(exec, config.plannerAllowedTools, {
+      budgetExhausted: state.handoffCount >= config.maxHandoffsPerTurn,
+    })
   }
 
   function handleInboxClaimed(agent, record, payload) {
@@ -627,10 +631,17 @@ export async function apply(ctx, rawConfig) {
         ...(state.seenFailedJobIds ?? []),
         ...record.stepFailedJobIds,
       ]
+      const jobRun = findJobRunForCall(
+        state,
+        typeof exec?.callId === 'string' ? exec.callId : null,
+        typeof exec?.rootCallId === 'string' ? exec.rootCallId : null,
+      )
       const classification = classifyToolResult(result, {
         isControlTool,
         allowedExitCodes: state.activePlan?.allowedExitCodes ?? [],
         seenFailedJobIds: seenJobIds,
+        jobId: jobRun?.jobId ?? null,
+        exitCode: jobRun?.exitCode ?? null,
       })
 
       if (classification.outcome === 'ok') {
@@ -850,9 +861,45 @@ export async function apply(ctx, rawConfig) {
     }
   }
 
+  async function handleConfigCommand(command) {
+    if (command.mode === 'show') {
+      return { kind: 'success', text: JSON.stringify(config, null, 2) }
+    }
+
+    const editor = typeof ctx.get === 'function' ? ctx.get('configEditor') : undefined
+    const entry = ctx.fiber?.entry
+    if (editor == null || entry == null) {
+      return {
+        kind: 'error',
+        text: 'Configuration cannot be saved in this profile: configEditor or the plugin entry is unavailable.',
+      }
+    }
+
+    let nextConfig
+    try {
+      if (command.mode === 'reset') {
+        await editor.edit(entry, (_current, inherited) => {
+          nextConfig = normalizeConfig(inherited)
+          return inherited
+        })
+        nextConfig ??= config
+      } else {
+        nextConfig = normalizeConfig({ ...config, ...(command.patch ?? {}) })
+        await editor.edit(entry, current => ({ ...current, ...(command.patch ?? {}) }))
+      }
+    } catch (error) {
+      return { kind: 'error', text: `Could not save orchestrator configuration: ${errorMessage(error)}` }
+    }
+
+    // Editing ordinary config fields reloads this plugin. The command handler
+    // that was already running still returns its receipt so the GUI can show
+    // the effective values; do not read this instance's projection here.
+    return { kind: 'success', text: JSON.stringify(nextConfig, null, 2) }
+  }
+
   const commandDefinition = {
     name: COMMAND_NAME,
-    description: 'Two-model Planner/Executor orchestration: on [planner=… executor=…] | off | status.',
+    description: 'Two-model Planner/Executor orchestration: on [planner=… executor=…] | off | status | config [show|set …|reset].',
     async handler(invocation) {
       try {
         const agent = invocation.agent
@@ -861,6 +908,10 @@ export async function apply(ctx, rawConfig) {
         }
         const command = parseOrchestratorCommand(invocation.rawInput)
         const state = stateOf(agent)
+
+        if (command.action === 'config') {
+          return await handleConfigCommand(command)
+        }
 
         if (command.action === 'status') {
           return { kind: 'success', text: describeOrchestratorStatus(state, config) }

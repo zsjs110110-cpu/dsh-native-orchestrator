@@ -41,7 +41,7 @@ npm run build
 
 ## 使用
 
-**界面**：在输入框的模型菜单中打开 **双模型编排 / Two-model orchestration**，分别选择 Planner 和 Executor（以及思考等级），点击「启用」。面板会显示角色、计划摘要、交接次数与暂停状态。
+**界面**：在输入框的模型菜单中打开 **双模型编排 / Two-model orchestration**，分别选择 Planner 和 Executor（以及推理等级），点击「启用」。面板会显示角色、计划摘要、交接次数与暂停状态；点击「配置…」可以直接修改插件配置，保存或恢复默认会写入当前 profile 并重载插件。
 
 **命令**：
 
@@ -50,6 +50,9 @@ npm run build
 /orchestrator on      恢复已保存的模型配置
 /orchestrator off     关闭编排，不改变当前模型
 /orchestrator status  查看编排状态
+/orchestrator config                     查看当前配置（JSON）
+/orchestrator config set key=value ...   修改配置并重载插件
+/orchestrator config reset               恢复 bundle 默认值并重载
 ```
 
 启用后正常发送任务即可。Planner 使用 `orchestrator_handoff` 交接计划，Executor 使用 `orchestrator_replan` 交回控制权；默认执行结束后自动复核。新一轮用户消息从 Planner 开始。
@@ -68,14 +71,14 @@ npm run build
 | `returnToPlannerOnUserMessage` | `true` | 用户插话时回到 Planner |
 | `plannerAllowedTools` | `[]` | 额外审计过的只读工具名称 |
 
-修改包内配置后重新加载。未知工具默认拒绝；扩展白名单不能覆盖明确禁止的操作。
+在面板点击「配置…」即可修改上表 7 项；也可以用 `/orchestrator config set ...`。配置变更经 DSH 的 `configEditor` 写回当前 profile（包内 `cordis.patch.yml` 只是默认值），保存后插件自动重载。未知工具默认拒绝；扩展白名单不能覆盖明确禁止的操作。
 
 ## 限制与验收状态
 
 - Planner 护栏不是操作系统安全沙箱，不能替代 DSH 自身权限机制。
 - 编排只作用于顶层会话；不同模型共享对话历史，**并不共享 KV cache**。额外的交接、复核与摘要会产生正常模型费用。
-- DSH 0.3.0-rc.4 尚未持久化工具退出码 / job 标识，因此结构化退出码分类在该宿主上退回 `isError` 判定。
-- 当前版本通过 100 项自动化测试（模拟 Host / DOM 等）。12 月 19 日的旧版主链路及 12 月 20 日的周期复核修复已真机验证；**最新的验收锁定、阶段门与退码分类尚未重新真机验收**。
+- 结构化退出码读取 DSH 持久化的 `job/registered` / `job/settled` 事件及其 `toolCall.callId` 关联（只接受 `status: completed` 且 `detail` 为 `exit code: N` 的结算结果），因此 live 与重放一致；没有 job 事件、格式不符或仅 `isError` 可用的工具仍按 `isError` 判定，不解析 stdout/stderr。
+- 当前版本通过 111 项自动化测试（模拟 Host / DOM 等）。12 月 19 日的旧版主链路及 12 月 20 日的周期复核修复已真机验证；**0.2.1 的后续修复与 GUI 配置尚未重新真机验收**。
 
 ## 开发与文档
 

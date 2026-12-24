@@ -14,7 +14,60 @@ export const USAGE = [
   '  /orchestrator on   (reuse saved routes and restart from Planner)',
   '  /orchestrator off',
   '  /orchestrator status',
+  '  /orchestrator config                      (show the effective config as JSON)',
+  '  /orchestrator config set key=value ...    (save changes and reload the plugin)',
+  '  /orchestrator config reset                (restore the bundle defaults and reload)',
 ].join('\n')
+
+const CONFIG_BOOLEAN_KEYS = new Set([
+  'autoReview',
+  'enforcePlannerReadOnly',
+  'returnToPlannerOnUserMessage',
+])
+const CONFIG_POSITIVE_INTEGER_KEYS = new Set(['maxHandoffsPerTurn', 'frictionThreshold'])
+const CONFIG_NON_NEGATIVE_INTEGER_KEYS = new Set(['maxExecutorStepsPerHandoff'])
+
+function parseConfigInteger(key, raw) {
+  if (!/^\d+$/.test(raw)) {
+    throw new Error(`invalid value for ${key}: expected a non-negative integer`)
+  }
+  const number = Number(raw)
+  if (!Number.isSafeInteger(number)) {
+    throw new Error(`invalid value for ${key}: integer is too large`)
+  }
+  if (CONFIG_POSITIVE_INTEGER_KEYS.has(key) && number < 1) {
+    throw new Error(`invalid value for ${key}: expected a positive integer`)
+  }
+  return number
+}
+
+function parseConfigValues(tokens) {
+  if (tokens.length === 0) throw new Error('config set needs at least one key=value pair\n' + USAGE)
+  const patch = {}
+  for (const token of tokens) {
+    const eq = token.indexOf('=')
+    if (eq <= 0) throw new Error(`invalid config argument "${token}"; expected key=value\n${USAGE}`)
+    const key = token.slice(0, eq)
+    const raw = token.slice(eq + 1)
+    if (Object.hasOwn(patch, key)) throw new Error(`duplicate config key "${key}"\n${USAGE}`)
+    if (CONFIG_BOOLEAN_KEYS.has(key)) {
+      if (raw !== 'true' && raw !== 'false') {
+        throw new Error(`invalid value for ${key}: expected true or false`)
+      }
+      patch[key] = raw === 'true'
+    } else if (CONFIG_POSITIVE_INTEGER_KEYS.has(key) || CONFIG_NON_NEGATIVE_INTEGER_KEYS.has(key)) {
+      patch[key] = parseConfigInteger(key, raw)
+    } else if (key === 'plannerAllowedTools') {
+      patch[key] = [...new Set(raw.split(',').map(name => name.trim()).filter(Boolean))]
+    } else {
+      throw new Error(
+        `unknown config key "${key}"; expected one of autoReview, maxHandoffsPerTurn, frictionThreshold, `
+          + 'enforcePlannerReadOnly, maxExecutorStepsPerHandoff, returnToPlannerOnUserMessage, plannerAllowedTools',
+      )
+    }
+  }
+  return patch
+}
 
 /** Return a plain copy of a valid model selection, or null for anything else. */
 export function normalizeSelection(value) {
@@ -101,6 +154,22 @@ export function parseOrchestratorCommand(rawInput) {
   if (verb === 'off' || verb === 'status') {
     if (tokens.length > 0) throw new Error(`/${COMMAND_NAME} ${verb} takes no arguments\n${USAGE}`)
     return { action: verb }
+  }
+
+  if (verb === 'config') {
+    const mode = tokens.shift()
+    if (mode === undefined || mode === 'show') {
+      if (tokens.length > 0) throw new Error(`/${COMMAND_NAME} config show takes no arguments\n${USAGE}`)
+      return { action: 'config', mode: 'show' }
+    }
+    if (mode === 'reset') {
+      if (tokens.length > 0) throw new Error(`/${COMMAND_NAME} config reset takes no arguments\n${USAGE}`)
+      return { action: 'config', mode: 'reset' }
+    }
+    if (mode === 'set') {
+      return { action: 'config', mode: 'set', patch: parseConfigValues(tokens) }
+    }
+    throw new Error(`unknown config action "${mode}"\n${USAGE}`)
   }
 
   throw new Error(`unknown subcommand "${verb}"\n${USAGE}`)

@@ -92,7 +92,14 @@ export function buildOrchestratorContext(state, config, live = {}) {
   if (state.handoffCount >= config.maxHandoffsPerTurn) {
     lines.push('handoff_budget_exhausted: yes')
     if (role === 'planner' && ((state.openItems?.length ?? 0) > 0 || (state.lockedCriteria?.length ?? 0) > 0)) {
-      lines.push('report_unresolved_items_for_next_turn: yes')
+      lines.push('unresolved_items_remaining: yes')
+    }
+    if (role === 'planner') {
+      lines.push(
+        'next_turn_autocontinue: none (do not promise a later turn); if work remains, '
+        + 'call create_goal when available to continue in a new goal round, or report unresolved work '
+        + 'and ask the user to continue. Do not call orchestrator_handoff.',
+      )
     }
   }
 
@@ -177,7 +184,7 @@ function criteriaNote(state) {
 function independentCheckReminder(state) {
   const note = criteriaNote(state)
   const prefix = note ? `${note} ` : ''
-  return `${prefix}Do not pass based only on the Executor's summary or a compressed excerpt (or first-line excerpts, or an Executor recommendation to keep/pass): independently verify the final candidate with at least one read-only spot check of raw measurements, candidate ID, or critical deliverables (for visual work, inspect the final comparison screenshot with read_image; earlier screenshots do not verify the final candidate). Check every locked acceptance criterion (and max_candidates if set). For any unmet or unmeasured item, explicitly revert/rework via ${TOOL_HANDOFF}, escalate to the user, or record an explicit waiver (criterion, baseline, observed, reason, evidence).`
+  return `${prefix}Do not pass based only on the Executor's summary or a compressed excerpt (or first-line excerpts, or an Executor recommendation to keep/pass): independently verify the final candidate with at least one fresh read-only spot check of raw measurements, candidate ID, or critical deliverables (for visual work, inspect the final comparison screenshot with read_image; earlier screenshots do not verify the final candidate). Check every locked acceptance criterion (and max_candidates if set). For any unmet or unmeasured item, explicitly revert/rework via ${TOOL_HANDOFF}, escalate to the user, or record an explicit waiver (criterion, baseline, observed, reason, evidence).`
 }
 
 export function buildReviewMessage(state = null) {
@@ -186,6 +193,7 @@ export function buildReviewMessage(state = null) {
     'As Planner, review the result against that plan and the available evidence.',
     independentCheckReminder(state),
     `If the work is complete and verified, give the user the final answer now. If gaps remain, call ${TOOL_HANDOFF} with a concise revised plan. Do not call ${TOOL_REPLAN}.`,
+    'If the Executor already gave the user a full final answer, do not repeat it; give only a short verification verdict or any corrections.',
   ].join(' ')
 }
 
@@ -248,12 +256,16 @@ export function describeOrchestratorStatus(state, config) {
       + (state.activePlan?.skipReview ? ' (skipped for current plan)' : ''),
   )
   lines.push(`Planner read-only guard: ${config.enforcePlannerReadOnly ? 'on' : 'off'}`)
+  lines.push(`Friction threshold: ${config.frictionThreshold}`)
   lines.push(
     `Executor checkpoint: ${config.maxExecutorStepsPerHandoff > 0
       ? `${state.executorStepsSinceHandoff}/${config.maxExecutorStepsPerHandoff} steps`
       : 'off'}`,
   )
   lines.push(`Return to Planner on user message: ${config.returnToPlannerOnUserMessage ? 'on' : 'off'}`)
+  if ((config.plannerAllowedTools?.length ?? 0) > 0) {
+    lines.push(`Planner allowed tools: ${config.plannerAllowedTools.join(', ')}`)
+  }
   if (state.halted && state.haltedMessage) {
     lines.push(`Reason: ${state.haltedMessage}`)
   }

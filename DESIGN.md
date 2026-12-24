@@ -1,6 +1,6 @@
 # DSH 原生 Orchestrator 设计方案（含模型选择器 GUI）
 
-- 状态：**方案 rev2；已按本案实现 v0.1.0**（2026-12-19：Host、Client、测试、Desktop profile 部署与真机验收 PASS；验收代码 `8822afc`，`main` 文档提交 `82dd39f`。缓存优化随后合入 `main`（`391a6a3`），尚未重新做真机复测。2026-12-20 又按实际会话证据修复周期复核重入写入、第三方 `compress` 补偿等，`stateVersion` 升至 6；其中周期复核重入修复已于 2026-12-20 在重启后的真实会话中复测通过，其余修复尚未真机复测。2026-12-21 PR #2 修复 checkpoint 在 Executor 步中途切回 Planner 后的同一步护栏/控制工具角色竞态，并覆盖摩擦回退路径，测试 91/91；亦未真机复测。2026-12-23 PR #4 加入跨交接验收条件/候选上限/豁免、阶段门、反顺从复核与结构化退码分类，`stateVersion` 7，测试 100/100；仍仅经模拟 Host 与单元测试，未真机复测。DSH 0.3.0-rc.4 的 durable `tool/result` 目前没有 exitCode/jobId 字段，见 §16）
+- 状态：**方案 rev2；已按本案实现 v0.1.0**（2026-12-19：Host、Client、测试、Desktop profile 部署与真机验收 PASS；验收代码 `8822afc`，`main` 文档提交 `82dd39f`。缓存优化随后合入 `main`（`391a6a3`），尚未重新做真机复测。2026-12-20 又按实际会话证据修复周期复核重入写入、第三方 `compress` 补偿等，`stateVersion` 升至 6；其中周期复核重入修复已于 2026-12-20 在重启后的真实会话中复测通过，其余修复尚未真机复测。2026-12-21 PR #2 修复 checkpoint 在 Executor 步中途切回 Planner 后的同一步护栏/控制工具角色竞态，并覆盖摩擦回退路径，测试 91/91；亦未真机复测。2026-12-23 PR #4 加入跨交接验收条件/候选上限/豁免、阶段门、反顺从复核与结构化退码分类，`stateVersion` 7，测试 100/100；仍仅经模拟 Host 与单元测试，未真机复测。2026-12-24 的 0.2.1 修复真实会话 e91a 暴露的预算耗尽、跨回合约束与 job 退码问题，加入 GUI 配置，`stateVersion` 8，测试 111/111，见 §17；未重装真机复测。第 17 节为 2026-12-24 最新增补，与旧节冲突处以它为准）
 - 审计：`AUDIT-20261219.md`（Qwen，2026-12-19）；本版逐条核对、修订后的设计。
 - 日期：2026-12-19
 - 目标：DeepSeek Harness（DSH）0.3.0-rc.4，Desktop profile
@@ -363,6 +363,8 @@ DSH 自带的实验性 `dsh-experimental-auto-review` 名字相近但不是这�
 
 ## 16. 2026-12-23 PR #4：验收锁定、阶段门与结构化退出码
 
+> 注：本节为 0.2.0-rc.1 时的记录；其中“当前 Host 无法读取退码”的结论已被 §17.2 的 job 生命周期方案取代。
+
 - PR #4（`fix/issue-3-criteria-stage-gate-exit-code`，head `cb6ebbb`）对应 Issue #3 的真实 Blender 返修故障：Planner 设置的量化验收条件（UV 重叠 ≤4922）在后续交接中被放宽到 4940 仍沿用「保留」结论，执行器 17 次读图后 Planner 仍倾向接受建议，82 个已结算 PowerShell 作业中 11 个 exit=1 但 `message.isError=false`。
 - 数据模型（`stateVersion: 7`）：handoff 新增 `acceptance_criteria`、`max_candidates`、`waivers`、`stage_gate`、`allowed_exit_codes`、`clear_open_items`；replan 新增 `kind`（`replan`/`stage_complete`）、`evidence`、`open_items`。projection 新增 `lockedCriteria`、`maxCandidates`、`waivers`、`openItems`、`lastEvidence`、`seenFailedJobIds`。锁定验收条件与候选上限跨交接保留，放宽/删除/提高必须有显式 waiver（criterion/baseline/observed/reason/evidence）；未决 open_items 保留到 Planner 明确清除/解决，新 turn 在存在未决项时继续保留。`<orchestrator_state>` 在压缩后以及交接前都会回显这些字段。
 - 反顺从复核：`buildReviewMessage`、`buildCheckpointMessage` 要求 Planner 对 Executor 的「通过/保留」主张独立做至少一次只读抽查（视觉任务读最终对比图），核对锁定验收条件与候选上限；未达标或未测量项必须回流 handoff、上报用户或显式 waiver。
@@ -370,6 +372,36 @@ DSH 自带的实验性 `dsh-experimental-auto-review` 名字相近但不是这�
 - 审查修正 1（skip_review）：工具层现检查入场时的 `state.openItems`（不再用 `clearOpenItems ? 0 : ...`），并拒绝在 `state.handoffCount > 0`（本回合已有成功交接）时设置 `skip_review: true`。`handleTurnStopping` 的 `hasUnresolvedGuard` 补 `state.maxCandidates != null` 与 `state.handoffCount > 1` 作为旧状态兜底。`skip_review` 相关协议/工具说明同步包含 max_candidates 与 prior handoffs。旧测试中「第 3 次 handoff skip_review 成功」改为新回合后验证。
 - 审查修正 2（结构化退码字段）：`candidateContainers()` 补真实 DSH 的 `payload.meta` 与 `payload.message.meta`；**不读** live-only 的 `payload.value.exitCode`，也不猜文本。实测 DSH 0.3.0-rc.4 durable `tool/result` 没有 exitCode/jobId（pwsh `meta` 仅 cwd），因此当前 Host 下该功能不会生效且不会报错，只按 `isError` 判定。需要 Host 在 durable `tool/result` 的 `meta` 或顶层补 `exitCode`/`exit_code` 与 `jobId`/`job_id`/`terminalId`/`terminal_id`；补齐后 live 与 replay 共用一个分类器、计数一致。README 的已知限制已写明。
 - 测试：`test/tool-result.test.js` 新增 4 项（meta 退码、meta jobId、允许退出码/去重、live value 不读取与无 meta 时按 isError）；`test/plugin.test.js` 新增「prior handoff / clear_open_items 不能跳过复核」并适配旧 skip_review 用例；既有零退出码集成测试改用 DSH 真实 `meta` 形状。`npm run check` 通过（`client.js` 53609 字节，100/100）。未重装 profile、未真机复测。
+
+## 17. 2026-12-24 0.2.1：真机会话 e91a 问题修复与 GUI 配置
+
+真实会话 e91a 的分析（[session-e91a-analysis/REPORT.md](../session-e91a-analysis/REPORT.md)）暴露了预算耗尽、跨回合约束和退出码三条链路的问题；本节记录 0.2.1 对它们的处理，并取代前文关于“durable `tool/result` 没有退码、无法修复”的早期结论。
+
+### 17.1 预算耗尽与跨回合
+
+- 以前预算耗尽时上下文写 `report_unresolved_items_for_next_turn: yes`，且 `create_goal` 被只读护栏拦下，导致 Planner 只能口头承诺“下一回合继续”，实际只能等用户发“继续”。现在上下文改为 `unresolved_items_remaining` 与 `next_turn_autocontinue: none`，明确不得再承诺自动续接，也不得再调用 `orchestrator_handoff`；有剩余工作且 DSH 提供 goal 工具时，Planner 可在预算耗尽后调用 `create_goal`，`update_goal` 始终允许（两者都不改变工作区）。被护栏拒绝的 shell 命令提示也不再把 handoff 说成出路。
+- `turn/start` 不再只看 `openItems`：若上一回合 `activePlan` 仍在、`handoffCount >= maxHandoffsPerTurn` 且 `reviewLatch !== true`，即使 `openItems` 为空也保留 `lockedCriteria`、`maxCandidates`、`waivers`、`lastEvidence`。已进入复核或预算未耗尽的回合保持原清理行为。该条件来自旧日志中 Turn1 6/6 预算耗尽、6 条锁定条件在 Turn2 seq 1000 被清空的证据。
+
+### 17.2 结构化退码：DSH job 生命周期
+
+- 旧实现只从 `tool/result` 的结构化字段读取退码，而 DSH 0.3.0-rc.4 的 durable `tool/result` 不包含 `exitCode`/`jobId`；真实会话中 110 个 PowerShell 作业有 5 个 exit=1 但 `message.isError=false`。新增 `stateVersion: 8` 的 `jobRuns`（最多 64 条；turn/start、on/off 清空）：projection 折叠 `job/registered` 与 `job/settled`，用 `toolCall.callId`/`rootCallId` 关联。只有 `status === 'completed'` 且 `detail` 整体匹配 `exit code: N` 时才记录退码；不读 live-only 的 `value.exitCode`、不解析 stdout/stderr。
+- live `tools/result` 用 `findJobRunForCall(state, exec.callId, exec.rootCallId)` 取得同一 `jobId`/`exitCode`，durable `tool/result` 折叠从自身 `jobRuns` 取；二者传给同一个 `classifyToolResult`。因此 `allowed_exit_codes` 与按 jobId 去重现在对带 job 事件的 shell 生效且重放一致，无需 Host 修改 `tool/result`；没有 job 事件时退回 `isError`。
+
+### 17.3 复核与护栏文案
+
+- `buildReviewMessage` 的独立抽查明确要求 “fresh” 证据；若 Executor 已向用户给出完整最终答复，Planner 只补充简短验收结论或修正，不重复长答复。
+- PowerShell 只读白名单没有放宽（变量、script block、子表达式、重定向仍拒绝）；拒绝消息改为明确说明边界并建议用 `read`/`glob`/`grep`，预算耗尽时给出一致指引。
+
+### 17.4 GUI 配置
+
+- `src/config.js` 导出 zod 4 的 Standard Schema `Config`，由 DSH 的配置加载器校验并补全默认值；`src/plugin.js` 和 `index.js` 同步导出。`cordis.patch.yml` 是 bundle 默认值，profile 中的覆盖经 DSH `configEditor` 写入。
+- 新的 `/orchestrator config` 命令族（`show`、`set key=value ...`、`reset`）用到的配置写入点是 `ctx.get('configEditor').edit(ctx.fiber.entry, ...)`；普通配置字段会触发插件重启。命令返回值就是完整配置 JSON，客户端无需额外远程接口。
+- 模型菜单编排面板加入「配置…」入口（同一 `conversation.input.model.pane` slot）：异步通过已有 `remote.commands.execute` 取当前配置；7 个字段（布尔、整数、逗号分隔的工具名）在客户端校验；保存和恢复默认均显示 JSON 回执或错误。配置页保留面板的 Tab 焦点环、Escape 返回与焦点恢复。
+
+### 17.5 验证
+
+- 新增测试覆盖：Config schema、`/orchestrator config` 解析与校验、job 生命周期 live/durable 退码与 turn 重置、预算耗尽后的跨回合约束保留、`create_goal`/`update_goal` 的预算门控、配置命令经 fake `configEditor` 保存与重置，以及配置 pane 的加载/保存/错误/返回 DOM 流程。
+- `npm run check` 通过：111/111 测试，client.js 构建约 72 KB。未重装 profile，未做新的真机验收；旧会话日志仅用于离线重放。
 
 ## 附：术语
 

@@ -439,13 +439,15 @@ test('pane traps Tab inside itself, keeps Escape local and restores focus after 
     let rows = rowsOf(h.container)
     assert.equal(document.activeElement, rows[0])
     const primary = primaryOf(h.container)
+    const configLink = h.container.querySelector('.dsh-orch-configLink')
+    assert.ok(configLink)
 
     const backwards = new window.KeyboardEvent('keydown', {
       key: 'Tab', shiftKey: true, bubbles: true, cancelable: true,
     })
     await act(async () => { rows[0].dispatchEvent(backwards) })
     assert.equal(backwards.defaultPrevented, true)
-    assert.equal(document.activeElement, primary)
+    assert.equal(document.activeElement, configLink)
 
     const forwards = new window.KeyboardEvent('keydown', {
       key: 'Tab', bubbles: true, cancelable: true,
@@ -547,5 +549,88 @@ test('pane displays guard-on notice by default and prompt-only notice when disab
     assert.match(soft.container.textContent, /prompt agreement, not a sandbox/)
   } finally {
     await soft.dispose()
+  }
+})
+
+test('configuration pane loads, validates, saves and resets through the command channel', async () => {
+  const baseConfig = {
+    autoReview: true,
+    maxHandoffsPerTurn: 6,
+    frictionThreshold: 2,
+    enforcePlannerReadOnly: true,
+    maxExecutorStepsPerHandoff: 24,
+    returnToPlannerOnUserMessage: true,
+    plannerAllowedTools: [],
+  }
+  const savedConfig = {
+    ...baseConfig,
+    autoReview: false,
+    maxHandoffsPerTurn: 8,
+    plannerAllowedTools: ['mnemon_document_search'],
+  }
+  const calls = []
+  const h = await createHarness({
+    view: makeView({ enabled: true, planner: PLANNER, executor: EXECUTOR, nextRole: 'planner', lastRole: 'planner' }),
+    runCommand: async (line) => {
+      calls.push(line)
+      if (line === '/orchestrator config') return { ok: true, text: JSON.stringify(baseConfig) }
+      if (line === '/orchestrator config set autoReview=false maxHandoffsPerTurn=8 frictionThreshold=2 enforcePlannerReadOnly=true maxExecutorStepsPerHandoff=24 returnToPlannerOnUserMessage=true plannerAllowedTools=mnemon_document_search') {
+        return { ok: true, text: JSON.stringify(savedConfig) }
+      }
+      if (line === '/orchestrator config reset') return { ok: true, text: JSON.stringify(baseConfig) }
+      return { ok: true, text: '' }
+    },
+  })
+  const setValue = (input, value) => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+    setter.call(input, value)
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+    input.dispatchEvent(new window.Event('change', { bubbles: true }))
+  }
+  try {
+    const configLink = h.container.querySelector('.dsh-orch-configLink')
+    assert.ok(configLink)
+    await h.click(configLink)
+    await h.settle()
+    assert.deepEqual(calls, ['/orchestrator config'])
+    assert.match(h.container.textContent, /Configuration/)
+    const checks = [...h.container.querySelectorAll('.dsh-orch-configCheck input')]
+    const numbers = [...h.container.querySelectorAll('input[type=number]')]
+    const text = h.container.querySelector('input[type=text]')
+    assert.equal(checks.length, 3)
+    assert.equal(numbers.length, 3)
+    assert.ok(text)
+    assert.equal(document.activeElement, checks[0])
+
+    await h.click(checks[0])
+    await act(async () => { setValue(numbers[0], '0') })
+    assert.match(h.container.textContent, /must be a whole number/)
+    assert.equal(h.container.querySelector('.dsh-orch-configForm .dsh-orch-primary').disabled, true)
+
+    await act(async () => { setValue(numbers[0], '8') })
+    await act(async () => { setValue(text, 'mnemon_document_search') })
+    const save = h.container.querySelector('.dsh-orch-configForm .dsh-orch-primary')
+    assert.equal(save.disabled, false)
+    await h.click(save)
+    assert.deepEqual(calls, [
+      '/orchestrator config',
+      '/orchestrator config set autoReview=false maxHandoffsPerTurn=8 frictionThreshold=2 enforcePlannerReadOnly=true maxExecutorStepsPerHandoff=24 returnToPlannerOnUserMessage=true plannerAllowedTools=mnemon_document_search',
+    ])
+    assert.match(h.container.textContent, /Configuration saved/)
+    assert.equal(h.container.querySelectorAll('.dsh-orch-configCheck input')[0].checked, false)
+
+    const reset = [...h.container.querySelectorAll('.dsh-orch-secondary')]
+      .find(button => button.textContent === 'Restore defaults')
+    assert.ok(reset)
+    await h.click(reset)
+    assert.equal(calls.at(-1), '/orchestrator config reset')
+    assert.match(h.container.textContent, /Default configuration restored/)
+    assert.equal(h.container.querySelectorAll('.dsh-orch-configCheck input')[0].checked, true)
+
+    await h.click(h.container.querySelector('.dsh-orch-back'))
+    assert.equal(rowsOf(h.container).length, 2)
+    assert.equal(document.activeElement, h.container.querySelector('.dsh-orch-configLink'))
+  } finally {
+    await h.dispose()
   }
 })

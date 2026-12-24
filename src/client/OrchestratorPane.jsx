@@ -13,6 +13,7 @@ import {
   statusOf,
 } from './model-utils.js'
 import { Style } from './Style.jsx'
+import { OrchestratorConfig } from './OrchestratorConfig.jsx'
 
 const EMPTY_GROUPS = []
 const EMPTY_FAILURES = []
@@ -61,6 +62,7 @@ function PaneBody({
   const [retryError, setRetryError] = useState(null)
   const [refreshedCatalog, setRefreshedCatalog] = useState(null)
   const [refreshing, setRefreshing] = useState(false)
+  const [configOpen, setConfigOpen] = useState(false)
   const localLoadError = retryError ?? initialLoadError
 
   const rootRef = useRef(null)
@@ -75,6 +77,8 @@ function PaneBody({
   const directoryRef = useRef(null)
   const savedRoutesRef = useRef(null)
   const previousViewRef = useRef(view)
+  const configButtonRef = useRef(null)
+  const wasConfigOpenRef = useRef(false)
 
   directoryRef.current = directory
   const directoryGroups = directory?.groups ?? EMPTY_GROUPS
@@ -232,6 +236,11 @@ function PaneBody({
       ?? root.querySelector('button:not(:disabled), input:not(:disabled)')
     fallback?.focus()
   }, [view])
+
+  useEffect(() => {
+    if (wasConfigOpenRef.current && !configOpen) configButtonRef.current?.focus()
+    wasConfigOpenRef.current = configOpen
+  }, [configOpen])
 
   function openPicker(role) {
     if (locked || busy) return
@@ -405,6 +414,13 @@ function PaneBody({
       return
     }
 
+    if (event.key === 'Escape' && configOpen) {
+      event.preventDefault()
+      event.stopPropagation()
+      setConfigOpen(false)
+      return
+    }
+
     if (event.key === 'Escape' && picker != null) {
       event.preventDefault()
       event.stopPropagation()
@@ -412,6 +428,8 @@ function PaneBody({
       else closePicker(picker.role)
       return
     }
+
+    if (configOpen) return
 
     if ((event.key === 'Home' || event.key === 'End')
       && (event.target?.tagName === 'INPUT' || event.target?.tagName === 'TEXTAREA' || event.target?.isContentEditable === true)) {
@@ -569,6 +587,17 @@ function PaneBody({
             </button>
           )}
         </div>
+
+        <button
+          ref={configButtonRef}
+          type="button"
+          className="dsh-orch-configLink"
+          data-orch-nav=""
+          disabled={locked || busy}
+          onClick={() => { setConfigOpen(true) }}
+        >
+          {t('config.open')}
+        </button>
 
         {view.enabled && (
           <p className="dsh-orch-promptOnly">
@@ -761,13 +790,23 @@ function PaneBody({
             )}
           </div>
         )}
-        {view == null || draft == null
-          ? <p className="dsh-orch-loading" role="status">{t('loading')}</p>
-          : picker == null
-            ? renderMain()
-            : picker.stage === 'model'
-              ? renderModelPicker(picker)
-              : renderEffortPicker(picker)}
+        {configOpen
+          ? (
+            <OrchestratorConfig
+              locked={locked}
+              t={t}
+              reportFailure={reportFailure}
+              runCommand={runCommand}
+              onBack={() => { setConfigOpen(false) }}
+            />
+          )
+          : view == null || draft == null
+            ? <p className="dsh-orch-loading" role="status">{t('loading')}</p>
+            : picker == null
+              ? renderMain()
+              : picker.stage === 'model'
+                ? renderModelPicker(picker)
+                : renderEffortPicker(picker)}
       </div>
     </>
   )

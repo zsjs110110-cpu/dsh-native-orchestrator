@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { LIMITS, normalizeHandoffArgs, normalizeReplanArgs } from '../src/tool-args.js'
-import { normalizeConfig } from '../src/config.js'
+import { Config, normalizeConfig } from '../src/config.js'
 
 test('handoff arguments are trimmed and defaulted', () => {
   assert.deepEqual(normalizeHandoffArgs({ plan: '  do it  ' }), {
@@ -144,4 +144,34 @@ test('config defaults apply and invalid config fails', () => {
   assert.throws(() => normalizeConfig({ plannerAllowedTools: [''] }))
   assert.throws(() => normalizeConfig({ plannerAllowedTools: [1] }))
   assert.throws(() => normalizeConfig([]))
+})
+
+test('Config is a Standard Schema that applies defaults and reports invalid fields', async () => {
+  const defaults = await Config['~standard'].validate(undefined)
+  assert.equal(defaults.issues, undefined)
+  assert.deepEqual(defaults.value, normalizeConfig({}))
+
+  const partial = await Config['~standard'].validate({
+    autoReview: false,
+    maxHandoffsPerTurn: 3,
+    plannerAllowedTools: [' mnemon_document_search '],
+    futureKey: 'kept',
+  })
+  assert.equal(partial.issues, undefined)
+  assert.equal(partial.value.autoReview, false)
+  assert.equal(partial.value.maxHandoffsPerTurn, 3)
+  assert.deepEqual(partial.value.plannerAllowedTools, ['mnemon_document_search'])
+  assert.equal(partial.value.maxExecutorStepsPerHandoff, 24)
+  assert.equal(partial.value.futureKey, 'kept')
+
+  for (const invalid of [
+    { maxHandoffsPerTurn: 0 },
+    { frictionThreshold: 0 },
+    { maxExecutorStepsPerHandoff: -1 },
+    { autoReview: 'true' },
+    { plannerAllowedTools: [''] },
+  ]) {
+    const result = await Config['~standard'].validate(invalid)
+    assert.ok(Array.isArray(result.issues) && result.issues.length > 0, JSON.stringify(invalid))
+  }
 })

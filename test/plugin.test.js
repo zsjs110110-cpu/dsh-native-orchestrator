@@ -9,6 +9,7 @@ import {
   TOOL_HANDOFF,
   TOOL_REPLAN,
 } from '../src/routes.js'
+import { normalizeConfig } from '../src/config.js'
 
 const PLANNER = { provider: 'openai', model: 'gpt-5', reasoningEffort: 'high' }
 const EXECUTOR = { provider: 'anthropic', model: 'claude-sonnet', reasoningEffort: 'medium' }
@@ -1171,5 +1172,129 @@ test('issue #3: non-zero exit codes with isError=false honor allowed_exit_codes 
   assert.equal(root.injected[0].source.kind, FRICTION_SOURCE)
   assert.match(root.injected[0].content[0].text, /unexpected non-zero exit codes 2 times in a row/)
   assert.deepEqual(h.state(root).pending, PLANNER)
+  assert.deepEqual(h.warnings(), [])
+})
+
+test('DSH job lifecycle events attach durable exit codes live and replay consistently', async () => {
+  const { h, root } = await boot({ frictionThreshold: 2 })
+  await enable(h, root)
+  h.requestHeader(root)
+  let run = await h.runTool(root, TOOL_HANDOFF, {
+    plan: 'Run two inspection commands.',
+    allowed_exit_codes: [2],
+  })
+  assert.equal(run.ok, true, run.error?.message)
+  h.requestHeader(root)
+
+  const emitJobResult = (callId, jobId, exitCode) => {
+    const job = { jobId, kind: 'pwsh', toolCall: { callId, rootCallId: callId } }
+    h.append(root, 'job/registered', job)
+    h.append(root, 'job/settled', { ...job, status: 'completed', detail: `exit code: ${exitCode}` })
+    const exec = { agent: root, name: 'pwsh', callId, arguments: { command: 'run check' } }
+    const result = { isError: false, value: { kind: 'foreground', exitCode }, content: [] }
+    for (const fn of [...(root._internal.bus.get('tools/result') ?? [])]) fn(exec, result)
+    h.append(root, 'tool/result', {
+      message: { toolCallId: callId, isError: false, content: [] },
+    })
+  }
+
+  // The job's durable exit code 2 is allowed; the live value alone does not
+  // carry jobId, so a working link is what makes this classification succeed.
+  emitJobResult('call-allow', 'job-allow', 2)
+  assert.equal(h.state(root).consecutiveErrorResults, 0)
+  assert.equal(root.injected.length, 0)
+
+  emitJobResult('call-fail-1', 'job-1', 1)
+  assert.equal(h.state(root).consecutiveErrorResults, 1)
+  assert.deepEqual(h.state(root).seenFailedJobIds, ['job-1'])
+
+  emitJobResult('call-fail-2', 'job-2', 1)
+  assert.equal(h.state(root).consecutiveErrorResults, 2)
+  assert.equal(root.injected.length, 1)
+  assert.equal(root.injected[0].source.kind, FRICTION_SOURCE)
+  assert.match(root.injected[0].content[0].text, /unexpected non-zero exit codes 2 times in a row/)
+  assert.deepEqual(h.state(root).pending, PLANNER)
+  assert.deepEqual(h.warnings(), [])
+})
+
+test('goal tools are only allowed for Planner after the handoff budget is exhausted', async () => {
+  let { h, root } = await boot({ maxHandoffsPerTurn: 1, autoReview: false })
+  await enable(h, root)
+  h.requestHeader(root)
+  let run = await h.runTool(root, 'create_goal', { objective: 'Finish later', max_goal_rounds: 2 })
+  assert.equal(run.ok, false)
+  assert.equal(run.error.code, PLANNER_READ_ONLY_CODE)
+  assert.match(run.error.message, /only available to Planner when the handoff budget is exhausted/)
+
+  run = await h.runTool(root, 'update_goal', { goal_id: 'g', revision: 1, action: 'complete' })
+  assert.equal(run.ok, false)
+  assert.notEqual(run.error.code, PLANNER_READ_ONLY_CODE)
+
+  run = await h.runTool(root, TOOL_HANDOFF, { plan: '1. Do the work.' })
+  assert.equal(run.ok, true, run.error?.message)
+  h.requestHeader(root)
+  run = await h.runTool(root, TOOL_REPLAN, { reason: 'blocked', summary: 'needs follow-up' })
+  assert.equal(run.ok, true, run.error?.message)
+  h.requestHeader(root)
+
+  run = await h.runTool(root, 'create_goal', { objective: 'Finish later', max_goal_rounds: 2 })
+  assert.equal(run.ok, false)
+  assert.notEqual(run.error.code, PLANNER_READ_ONLY_CODE)
+  assert.match(run.error.message, /unknown tool: create_goal/)
+  assert.equal(h.state(root).handoffCount, 1)
+  assert.equal(h.state(root).pending, null)
+})
+
+test('/orchestrator config shows, validates, saves through configEditor, and resets defaults', async () => {
+  const { h, root } = await boot({ autoReview: false, maxHandoffsPerTurn: 4 })
+  let out = await h.sendCommand(root, '/orchestrator config')
+  assert.equal(out.result.kind, 'success', out.result.text)
+  let shown = JSON.parse(out.result.text)
+  assert.equal(shown.autoReview, false)
+  assert.equal(shown.maxHandoffsPerTurn, 4)
+  assert.equal(shown.frictionThreshold, 2)
+  assert.equal(h.configEditor.calls.length, 0)
+
+  out = await h.sendCommand(root, '/orchestrator config set maxHandoffsPerTurn=0')
+  assert.equal(out.result.kind, 'error')
+  assert.match(out.result.text, /expected a positive integer/)
+  assert.equal(h.configEditor.calls.length, 0)
+
+  out = await h.sendCommand(
+    root,
+    '/orchestrator config set autoReview=true maxHandoffsPerTurn=9 frictionThreshold=3 '
+    + 'enforcePlannerReadOnly=false maxExecutorStepsPerHandoff=0 '
+    + 'returnToPlannerOnUserMessage=false '
+    + 'plannerAllowedTools=mnemon_document_search,mcp_read',
+  )
+  assert.equal(out.result.kind, 'success', out.result.text)
+  let saved = JSON.parse(out.result.text)
+  assert.equal(saved.autoReview, true)
+  assert.equal(saved.maxHandoffsPerTurn, 9)
+  assert.equal(saved.frictionThreshold, 3)
+  assert.equal(saved.enforcePlannerReadOnly, false)
+  assert.equal(saved.maxExecutorStepsPerHandoff, 0)
+  assert.equal(saved.returnToPlannerOnUserMessage, false)
+  assert.deepEqual(saved.plannerAllowedTools, ['mnemon_document_search', 'mcp_read'])
+  const edit = h.configEditor.calls.at(-1)
+  assert.equal(edit.entry, h.configEditor.entry)
+  assert.equal(edit.next.maxHandoffsPerTurn, 9)
+  assert.equal(edit.next.enforcePlannerReadOnly, false)
+  assert.deepEqual(edit.next.plannerAllowedTools, ['mnemon_document_search', 'mcp_read'])
+
+  out = await h.sendCommand(root, '/orchestrator config reset')
+  assert.equal(out.result.kind, 'success', out.result.text)
+  saved = JSON.parse(out.result.text)
+  assert.deepEqual(saved, normalizeConfig({}))
+  assert.equal(h.configEditor.calls.length, 2)
+
+  const originalGet = h.ctx.get
+  h.ctx.get = (name) => (
+    name === 'configEditor' ? undefined : originalGet.call(h.ctx, name)
+  )
+  out = await h.sendCommand(root, '/orchestrator config set autoReview=true')
+  assert.equal(out.result.kind, 'error')
+  assert.match(out.result.text, /configEditor or the plugin entry is unavailable/)
+  h.ctx.get = originalGet
   assert.deepEqual(h.warnings(), [])
 })

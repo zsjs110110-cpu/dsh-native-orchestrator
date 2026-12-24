@@ -1,6 +1,6 @@
 {
   "name": "dsh-native-orchestrator",
-  "version": "0.2.0-rc.1",
+  "version": "0.2.1",
   "description": "Native two-model Planner/Executor orchestration for DeepSeek Harness, with a built-in model picker pane.",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",

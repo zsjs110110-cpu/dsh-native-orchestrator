@@ -135,7 +135,7 @@ test('initial state is off, empty and safe to expose', () => {
   })
   assert.deepEqual(projection.wire.viewSchema.parse(viewOf(state)), viewOf(state))
   assert.deepEqual(projection.stateSchema.parse(state), state)
-  assert.equal(STATE_VERSION, 7)
+  assert.equal(STATE_VERSION, 8)
   assert.equal(state.compactionEpoch, 0)
   assert.equal(state.executorStepsSinceHandoff, 0)
   assert.equal(state.checkpointLatch, false)
@@ -145,6 +145,7 @@ test('initial state is off, empty and safe to expose', () => {
   assert.deepEqual(state.openItems, [])
   assert.deepEqual(state.lastEvidence, [])
   assert.deepEqual(state.seenFailedJobIds, [])
+  assert.deepEqual(state.jobRuns, [])
   assert.deepEqual(projection.init({}, 3), initialOrchestratorState())
 })
 
@@ -736,7 +737,7 @@ test('locked criteria, waivers, open items and exit-code deduplication replay co
   for (const event of events) {
     state = applyOrchestratorEvent(state, event)
   }
-  const replayed = events.reduce(applyOrchestratorEvent, initialOrchestratorState())
+  const replayed = events.reduce((current, event) => applyOrchestratorEvent(current, event), initialOrchestratorState())
   assert.deepEqual(state, replayed)
   assert.deepEqual(state.lockedCriteria, ['count <= 100', 'save diagnostics before editing'])
   assert.equal(state.maxCandidates, 2)
@@ -756,4 +757,110 @@ test('locked criteria, waivers, open items and exit-code deduplication replay co
   assert.deepEqual(state.lockedCriteria, [])
   assert.equal(state.maxCandidates, null)
   assert.deepEqual(state.waivers, [])
+})
+
+test('DSH job lifecycle events supply exit codes for durable classification and reset at turn start', () => {
+  const log = []
+  let state = initialOrchestratorState()
+  const push = (...events) => {
+    for (const event of events) {
+      log.push(event)
+      state = applyOrchestratorEvent(state, event)
+    }
+  }
+  push(
+    commandRun('c1', 'on planner=openai/gpt-5@high executor=anthropic/claude-sonnet@medium'),
+    { type: 'model/selection', data: PLANNER },
+    commandDone('c1'),
+    header(PLANNER, { effortInConfig: PLANNER.reasoningEffort }),
+    toolCall('h1', TOOL_HANDOFF, { plan: 'Run inspection commands.', allowed_exit_codes: [2] }),
+    { type: 'model/selection', data: EXECUTOR },
+    toolResult('h1'),
+    header(EXECUTOR, { effortInConfig: EXECUTOR.reasoningEffort }),
+  )
+  const job = (callId, jobId, exitCode) => [
+    {
+      type: 'job/registered',
+      data: { jobId, kind: 'pwsh', toolCall: { callId, rootCallId: callId } },
+    },
+    {
+      type: 'job/settled',
+      data: {
+        jobId,
+        kind: 'pwsh',
+        toolCall: { callId, rootCallId: callId },
+        status: 'completed',
+        detail: `exit code: ${exitCode}`,
+      },
+    },
+    { type: 'tool/result', data: { message: { toolCallId: callId, isError: false, content: [] } } },
+  ]
+
+  push(...job('call-allow', 'job-allow', 2))
+  assert.equal(state.consecutiveErrorResults, 0)
+  push(...job('call-fail-1', 'job-1', 1))
+  assert.equal(state.consecutiveErrorResults, 1)
+  assert.deepEqual(state.seenFailedJobIds, ['job-1'])
+  push(...job('call-fail-2', 'job-2', 1))
+  assert.equal(state.consecutiveErrorResults, 2)
+  assert.equal(state.jobRuns.length, 3)
+  assert.equal(state.jobRuns.find(run => run.jobId === 'job-allow').exitCode, 2)
+  assert.equal(state.jobRuns.find(run => run.jobId === 'job-1').exitCode, 1)
+
+  const replayed = log.reduce((current, event) => applyOrchestratorEvent(current, event), initialOrchestratorState())
+  assert.deepEqual(replayed, state)
+
+  push({ type: 'turn/start', data: { turn: 2 } })
+  assert.deepEqual(state.jobRuns, [])
+  assert.deepEqual(state.seenFailedJobIds, [])
+  assert.equal(state.consecutiveErrorResults, 0)
+})
+
+test('turn/start keeps locked constraints after an unreviewed budget-exhausted turn', () => {
+  const config = { ...CONFIG, maxHandoffsPerTurn: 1 }
+  const apply = (current, events) => events.reduce(
+    (state, event) => applyOrchestratorEvent(state, event, config),
+    current,
+  )
+  let state = enabled()
+  state = apply(state, [
+    header(PLANNER, { effortInConfig: PLANNER.reasoningEffort }),
+    toolCall('h1', TOOL_HANDOFF, {
+      plan: 'Measure then finish.',
+      acceptance_criteria: ['count <= 100'],
+      max_candidates: 2,
+      waivers: [{
+        criterion: 'old-condition',
+        baseline: 'old baseline',
+        observed: 'new observation',
+        reason: 'explicitly recorded',
+      }],
+      allowed_exit_codes: [2],
+    }),
+    { type: 'model/selection', data: EXECUTOR },
+    toolResult('h1'),
+    header(EXECUTOR, { effortInConfig: EXECUTOR.reasoningEffort }),
+    toolCall('r1', TOOL_REPLAN, {
+      reason: 'stage report',
+      summary: 'work remains',
+      evidence: ['report.json'],
+    }),
+    { type: 'model/selection', data: PLANNER },
+    toolResult('r1'),
+    header(PLANNER, { effortInConfig: PLANNER.reasoningEffort }),
+  ])
+  assert.equal(state.handoffCount, 1)
+  assert.equal(state.reviewLatch, false)
+  assert.deepEqual(state.openItems, [])
+  assert.equal(state.activePlan != null, true)
+
+  state = apply(state, [{ type: 'turn/start', data: { turn: 2 } }])
+  assert.equal(state.activePlan, null)
+  assert.equal(state.handoffCount, 0)
+  assert.deepEqual(state.lockedCriteria, ['count <= 100'])
+  assert.equal(state.maxCandidates, 2)
+  assert.equal(state.waivers.length, 1)
+  assert.deepEqual(state.lastEvidence, ['report.json'])
+  assert.deepEqual(state.openItems, [])
+  assert.deepEqual(state.jobRuns, [])
 })

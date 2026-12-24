@@ -1,2 +1,2 @@
 /** Host half of dsh-native-orchestrator. */
-export { inject, apply } from './src/plugin.js'
+export { Config, inject, apply } from './src/plugin.js'

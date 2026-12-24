@@ -74,10 +74,14 @@ export function classifyToolResult(payload, options = {}) {
     isControlTool = false,
     allowedExitCodes = [],
     seenFailedJobIds = [],
+    jobId: linkedJobId = null,
+    exitCode: linkedExitCode = null,
   } = options
 
-  const exitCode = extractExitCode(payload)
-  const jobId = extractJobId(payload)
+  const exitCode = Number.isSafeInteger(linkedExitCode) ? linkedExitCode : extractExitCode(payload)
+  const jobId = (typeof linkedJobId === 'string' && linkedJobId.trim() !== '')
+    ? linkedJobId.trim()
+    : extractJobId(payload)
 
   if (isControlTool || isPlannerReadOnlyDenial(payload)) {
     return { outcome: 'ignored', exitCode, jobId }

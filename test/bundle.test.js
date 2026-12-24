@@ -41,7 +41,7 @@ test('the bundle manifest points at its patch, client and display resources', as
   assert.match(patch, /^\s+returnToPlannerOnUserMessage: true\s*$/m)
 
   const entry = await readFile(join(root, 'index.js'), 'utf8')
-  assert.match(entry, /export \{ inject, apply \} from '\.\/src\/plugin\.js'/)
+  assert.match(entry, /export \{ Config, inject, apply \} from '\.\/src\/plugin\.js'/)
   assert.equal((await stat(join(root, 'client.js'))).size > 0, true)
 })
 

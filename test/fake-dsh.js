@@ -1,4 +1,5 @@
 import { apply as applyOrchestrator } from '../src/plugin.js'
+import { normalizeConfig } from '../src/config.js'
 
 const DEFAULT_MODELS = {
   'openai/gpt-5': {
@@ -168,6 +169,27 @@ export function createHarness(options = {}) {
   const rootEffects = []
   const rootEffect = makeEffect(rootEffects)
   const states = new Map()
+  const configEditor = {
+    entry: {
+      options: {
+        id: 'orchestrator',
+        name: 'dsh-native-orchestrator',
+        config: { ...normalizeConfig({}) },
+      },
+    },
+    inherited: { ...normalizeConfig({}) },
+    calls: [],
+    async edit(targetEntry, change) {
+      const current = { ...(targetEntry.options?.config ?? {}) }
+      const inherited = { ...configEditor.inherited }
+      const next = await change(current, inherited)
+      if (next == null || typeof next !== 'object' || Array.isArray(next)) {
+        throw new Error('config editor: change() must return a config object')
+      }
+      configEditor.calls.push({ entry: targetEntry, current, inherited, next: { ...next } })
+      configEditor.lastSaved = { ...next }
+    },
+  }
 
   function ensureState(session) {
     if (!states.has(session)) {
@@ -272,6 +294,11 @@ export function createHarness(options = {}) {
         }
       },
     },
+    fiber: { entry: configEditor.entry },
+    get(name) {
+      if (name === 'configEditor') return configEditor
+      return ctx[name]
+    },
     on: (event, listener) => addListener(rootBus, event, listener),
     effect: rootEffect,
     logger: {
@@ -280,6 +307,11 @@ export function createHarness(options = {}) {
   }
 
   async function install(config = {}) {
+    const normalized = normalizeConfig(config)
+    configEditor.entry.options.config = {
+      ...normalized,
+      plannerAllowedTools: [...normalized.plannerAllowedTools],
+    }
     await applyOrchestrator(ctx, config)
     installed = true
   }
@@ -484,6 +516,7 @@ export function createHarness(options = {}) {
     warnings: () => [...warnings],
     agents: () => [...agents],
     commands,
+    configEditor,
     get installed() { return installed },
   }
 }

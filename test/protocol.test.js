@@ -291,3 +291,27 @@ test('status notes same-model dual-effort setups', () => {
   assert.match(describeOrchestratorStatus(state, CONFIG), /same model, two effort settings/)
   assert.equal(viewOf(state).enabled, true)
 })
+
+test('budget exhaustion tells Planner not to promise an automatic turn and allows create_goal', () => {
+  const state = {
+    ...enabledState(),
+    pending: PLANNER,
+    handoffCount: 1,
+    openItems: ['remaining verification'],
+  }
+  const text = buildOrchestratorContext(state, { ...CONFIG, maxHandoffsPerTurn: 1 })
+  assert.match(text, /handoff_budget_exhausted: yes/)
+  assert.match(text, /unresolved_items_remaining: yes/)
+  assert.match(text, /next_turn_autocontinue: none/)
+  assert.match(text, /create_goal when available/)
+  assert.match(text, /Do not call orchestrator_handoff/)
+  assert.equal(text.includes('report_unresolved_items_for_next_turn'), false)
+})
+
+test('review message asks for a fresh spot check and avoids repeating a delivered final answer', () => {
+  const review = buildReviewMessage({ lockedCriteria: ['count <= 100'], maxCandidates: 2, openItems: ['one mismatch'] })
+  assert.match(review, /fresh read-only spot check/)
+  assert.match(review, /1 locked criteria active/)
+  assert.match(review, /Do not pass based only on the Executor's summary/)
+  assert.match(review, /do not repeat it/)
+})

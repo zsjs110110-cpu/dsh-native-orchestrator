@@ -83,6 +83,35 @@ var zh = {
   "action.resume": "\u6062\u590D",
   "action.off": "\u5173\u95ED",
   "action.working": "\u5904\u7406\u4E2D\u2026",
+  "config.open": "\u914D\u7F6E\u2026",
+  "config.title": "\u914D\u7F6E",
+  "config.back": "\u8FD4\u56DE",
+  "config.loading": "\u6B63\u5728\u8BFB\u53D6\u914D\u7F6E\u2026",
+  "config.loadFailed": "\u65E0\u6CD5\u8BFB\u53D6\u914D\u7F6E\uFF1A{message}",
+  "config.retry": "\u91CD\u8BD5",
+  "config.reloadNotice": "\u4FDD\u5B58\u6216\u6062\u590D\u9ED8\u8BA4\u540E\uFF0CDSH \u4F1A\u5199\u5165\u5F53\u524D profile \u5E76\u91CD\u8F7D\u672C\u63D2\u4EF6\u3002",
+  "config.autoReview": "\u81EA\u52A8\u590D\u6838",
+  "config.autoReviewHint": "Executor \u505C\u4E0B\u540E\u81EA\u52A8\u5207\u56DE Planner \u590D\u6838\u6700\u7EC8\u8BC1\u636E\u3002",
+  "config.guard": "Planner \u53EA\u8BFB\u62A4\u680F",
+  "config.guardHint": "\u5728 Planner \u6B65\u9AA4\u62E6\u622A\u5199\u6587\u4EF6\u4E0E\u53D8\u66F4\u547D\u4EE4\uFF1B\u8FD9\u662F\u5DE5\u5177\u5C42\u9632\u62A4\uFF0C\u4E0D\u662F\u7CFB\u7EDF\u6C99\u7BB1\u3002",
+  "config.returnOnUser": "\u7528\u6237\u6D88\u606F\u5207\u56DE Planner",
+  "config.returnOnUserHint": "\u6536\u5230\u65B0\u7684\u7528\u6237\u6D88\u606F\u65F6\u5148\u628A\u63A7\u5236\u6743\u4EA4\u56DE Planner\u3002",
+  "config.maxHandoffs": "\u6BCF\u56DE\u5408\u4EA4\u63A5\u4E0A\u9650",
+  "config.maxHandoffsHint": "\u5355\u4E2A\u7528\u6237\u56DE\u5408\u5185 Planner\u2192Executor \u7684\u4EA4\u63A5\u6B21\u6570\u4E0A\u9650\uFF0C\u81F3\u5C11 1\u3002",
+  "config.frictionThreshold": "\u8FDE\u7EED\u5931\u8D25\u9608\u503C",
+  "config.frictionThresholdHint": "Executor \u8FDE\u7EED\u591A\u5C11\u6B21\u6267\u884C\u5931\u8D25\u540E\u4EA4\u56DE Planner\uFF0C\u81F3\u5C11 1\u3002",
+  "config.checkpoint": "\u5468\u671F\u590D\u6838\u6B65\u6570",
+  "config.checkpointHint": "Executor \u6BCF\u5B8C\u6210\u591A\u5C11\u6B65\u540E\u4EA4\u56DE Planner\uFF1B0 \u8868\u793A\u5173\u95ED\u3002",
+  "config.allowedTools": "\u989D\u5916\u5141\u8BB8\u7684\u5DE5\u5177",
+  "config.allowedToolsPlaceholder": "\u4F8B\u5982 mnemon_document_search, mcp_search",
+  "config.allowedToolsHint": "\u5141\u8BB8 Planner \u989D\u5916\u8C03\u7528\u7684\u53EA\u8BFB\u5DE5\u5177\u540D\uFF0C\u9017\u53F7\u5206\u9694\u3002DSH \u963B\u6B62\u5217\u8868\u4E2D\u7684\u5DE5\u5177\u59CB\u7EC8\u4E0D\u53EF\u653E\u884C\u3002",
+  "config.invalidInteger": "{field} \u5FC5\u987B\u662F\u7B26\u5408\u8981\u6C42\u7684\u6574\u6570\u3002{hint}",
+  "config.saving": "\u6B63\u5728\u4FDD\u5B58\u2026",
+  "config.save": "\u4FDD\u5B58\u914D\u7F6E",
+  "config.reset": "\u6062\u590D\u9ED8\u8BA4",
+  "config.saved": "\u914D\u7F6E\u5DF2\u4FDD\u5B58\uFF0C\u63D2\u4EF6\u5DF2\u91CD\u8F7D\u3002",
+  "config.resetDone": "\u5DF2\u6062\u590D\u9ED8\u8BA4\u914D\u7F6E\uFF0C\u63D2\u4EF6\u5DF2\u91CD\u8F7D\u3002",
+  "config.saveFailed": "\u4FDD\u5B58\u914D\u7F6E\u5931\u8D25\uFF1A{message}",
   "picker.back": "\u8FD4\u56DE",
   "picker.choosePlanner": "\u9009\u62E9 Planner \u6A21\u578B",
   "picker.chooseExecutor": "\u9009\u62E9 Executor \u6A21\u578B",
@@ -136,6 +165,35 @@ var en = {
   "action.resume": "Resume",
   "action.off": "Turn off",
   "action.working": "Working\u2026",
+  "config.open": "Configure\u2026",
+  "config.title": "Configuration",
+  "config.back": "Back",
+  "config.loading": "Loading configuration\u2026",
+  "config.loadFailed": "Could not load configuration: {message}",
+  "config.retry": "Retry",
+  "config.reloadNotice": "Saving or restoring defaults writes the current profile and reloads this plugin.",
+  "config.autoReview": "Auto review",
+  "config.autoReviewHint": "After Executor stops, switch to Planner for an independent evidence review.",
+  "config.guard": "Planner read-only guard",
+  "config.guardHint": "Block file writes and mutating commands during Planner steps. This is a tool-level guard, not an OS sandbox.",
+  "config.returnOnUser": "Return to Planner on user message",
+  "config.returnOnUserHint": "Hand control back to Planner when a new user message arrives.",
+  "config.maxHandoffs": "Handoffs per turn",
+  "config.maxHandoffsHint": "Maximum Planner\u2192Executor handoffs in one user turn; at least 1.",
+  "config.frictionThreshold": "Failure threshold",
+  "config.frictionThresholdHint": "Consecutive Executor execution failures before returning to Planner; at least 1.",
+  "config.checkpoint": "Checkpoint interval",
+  "config.checkpointHint": "Executor steps before a Planner checkpoint; 0 disables it.",
+  "config.allowedTools": "Extra allowed tools",
+  "config.allowedToolsPlaceholder": "e.g. mnemon_document_search, mcp_search",
+  "config.allowedToolsHint": "Extra read-only tool names Planner may call, comma-separated. Tools DSH blocks cannot be allowed.",
+  "config.invalidInteger": "{field} must be a whole number within the allowed range. {hint}",
+  "config.saving": "Saving\u2026",
+  "config.save": "Save configuration",
+  "config.reset": "Restore defaults",
+  "config.saved": "Configuration saved; the plugin was reloaded.",
+  "config.resetDone": "Default configuration restored; the plugin was reloaded.",
+  "config.saveFailed": "Could not save configuration: {message}",
   "picker.back": "Back",
   "picker.choosePlanner": "Choose Planner model",
   "picker.chooseExecutor": "Choose Executor model",
@@ -157,7 +215,7 @@ var en = {
 };
 
 // src/client/OrchestratorPane.jsx
-var import_react = require("react");
+var import_react2 = require("react");
 
 // src/routes.js
 var USAGE = [
@@ -165,7 +223,10 @@ var USAGE = [
   "  /orchestrator on planner=<provider>/<model>[@<effort>] executor=<provider>/<model>[@<effort>]",
   "  /orchestrator on   (reuse saved routes and restart from Planner)",
   "  /orchestrator off",
-  "  /orchestrator status"
+  "  /orchestrator status",
+  "  /orchestrator config                      (show the effective config as JSON)",
+  "  /orchestrator config set key=value ...    (save changes and reload the plugin)",
+  "  /orchestrator config reset                (restore the bundle defaults and reload)"
 ].join("\n");
 function normalizeSelection(value) {
   if (value === null || typeof value !== "object") return null;
@@ -330,6 +391,7 @@ var CSS = `
 .dsh-orch-callout { margin: 0; padding: 0 4px; font-size: 12px; line-height: 17px; overflow-wrap: anywhere; }
 .dsh-orch-callout[data-tone="warn"] { color: var(--dsw-alias-state-warn-primary); }
 .dsh-orch-callout[data-tone="error"] { color: var(--dsw-alias-state-error-primary); }
+.dsh-orch-callout[data-tone="success"] { color: var(--dsw-alias-state-success-primary); }
 .dsh-orch-notice { white-space: pre-line; }
 .dsh-orch-promptOnly { margin: 0; padding: 0 4px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 15px; overflow-wrap: anywhere; }
 
@@ -362,13 +424,15 @@ var CSS = `
   cursor: pointer;
 }
 .dsh-orch-primary:disabled, .dsh-orch-secondary:disabled { opacity: .45; cursor: default; }
-.dsh-orch-primary:focus-visible, .dsh-orch-secondary:focus-visible, .dsh-orch-route:focus-visible, .dsh-orch-option:focus-visible, .dsh-orch-back:focus-visible, .dsh-orch-search:focus-visible, .dsh-orch-retry:focus-visible {
+.dsh-orch-configLink { align-self: flex-start; min-height: 26px; padding: 0 4px; border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; line-height: 18px; text-decoration: underline; cursor: pointer; }
+.dsh-orch-configLink:disabled { opacity: .45; cursor: default; text-decoration: none; }
+.dsh-orch-primary:focus-visible, .dsh-orch-secondary:focus-visible, .dsh-orch-route:focus-visible, .dsh-orch-option:focus-visible, .dsh-orch-back:focus-visible, .dsh-orch-search:focus-visible, .dsh-orch-retry:focus-visible, .dsh-orch-configLink:focus-visible, .dsh-orch-configInput:focus-visible {
   outline: 2px solid var(--dsw-alias-brand-primary);
   outline-offset: 1px;
 }
 .dsh-orch-option:focus-visible, .dsh-orch-back:focus-visible { outline-offset: -2px; }
 
-.dsh-orch-pickerHead { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.dsh-orch-pickerHead, .dsh-orch-configHead { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .dsh-orch-back { flex: none; min-height: 28px; padding: 0 4px; border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; line-height: 18px; cursor: pointer; }
 .dsh-orch-pickerTitle { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; font-weight: 500; line-height: 18px; }
 .dsh-orch-search {
@@ -417,11 +481,24 @@ var CSS = `
 .dsh-orch-retryRow { display: flex; align-items: center; padding: 0 4px; }
 .dsh-orch-errorText { overflow-wrap: anywhere; }
 
+.dsh-orch-configForm { display: flex; flex-direction: column; gap: 8px; min-height: 0; max-height: 360px; overflow-y: auto; padding-right: 1px; }
+.dsh-orch-configField { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 0 4px; }
+.dsh-orch-configCheck { display: flex; align-items: flex-start; gap: 8px; padding: 4px; border-radius: 6px; cursor: pointer; }
+.dsh-orch-configCheck input { flex: none; margin: 2px 0 0; accent-color: var(--dsw-alias-brand-primary); }
+.dsh-orch-configCheck:has(input:disabled) { cursor: default; opacity: .65; }
+.dsh-orch-configCheckText { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.dsh-orch-configLabel { color: var(--dsw-alias-label-primary); font-size: 12px; font-weight: 500; line-height: 17px; }
+.dsh-orch-configHint { color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 15px; overflow-wrap: anywhere; }
+.dsh-orch-configInput { box-sizing: border-box; width: 100%; height: 30px; padding: 0 8px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 6px; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; line-height: 18px; }
+.dsh-orch-configInput::placeholder { color: var(--dsw-alias-label-secondary); opacity: 1; }
+.dsh-orch-configInput:disabled { opacity: .55; }
+
 @media (hover: hover) {
   .dsh-orch-summary:not(:disabled):hover,
   .dsh-orch-secondary:not(:disabled):hover,
   .dsh-orch-back:hover,
-  .dsh-orch-retry:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+  .dsh-orch-retry:hover,
+  .dsh-orch-configLink:not(:disabled):hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
   .dsh-orch-route:not(:disabled):hover,
   .dsh-orch-primary:not(:disabled):hover,
   .dsh-orch-option:not(:disabled):hover { background: var(--dsw-alias-interactive-bg-hover); }
@@ -434,11 +511,264 @@ function Style() {
   return /* @__PURE__ */ h("style", { "data-dsh-orchestrator-style": "" }, CSS);
 }
 
+// src/client/OrchestratorConfig.jsx
+var import_react = require("react");
+var BOOLEAN_FIELDS = [
+  ["autoReview", "config.autoReview", "config.autoReviewHint"],
+  ["enforcePlannerReadOnly", "config.guard", "config.guardHint"],
+  ["returnToPlannerOnUserMessage", "config.returnOnUser", "config.returnOnUserHint"]
+];
+var NUMBER_FIELDS = [
+  ["maxHandoffsPerTurn", 1, "config.maxHandoffs", "config.maxHandoffsHint"],
+  ["frictionThreshold", 1, "config.frictionThreshold", "config.frictionThresholdHint"],
+  ["maxExecutorStepsPerHandoff", 0, "config.checkpoint", "config.checkpointHint"]
+];
+var INTEGER_RE = /^\d+$/;
+var MAX_SAFE = Number.MAX_SAFE_INTEGER;
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+function configToDraft(config) {
+  return {
+    autoReview: config.autoReview === true,
+    maxHandoffsPerTurn: String(config.maxHandoffsPerTurn ?? ""),
+    frictionThreshold: String(config.frictionThreshold ?? ""),
+    enforcePlannerReadOnly: config.enforcePlannerReadOnly === true,
+    maxExecutorStepsPerHandoff: String(config.maxExecutorStepsPerHandoff ?? ""),
+    returnToPlannerOnUserMessage: config.returnToPlannerOnUserMessage === true,
+    plannerAllowedTools: Array.isArray(config.plannerAllowedTools) ? config.plannerAllowedTools.join(", ") : ""
+  };
+}
+function parseConfig(draft, t) {
+  const config = {};
+  for (const [key, labelKey, hintKey] of BOOLEAN_FIELDS) {
+    config[key] = draft[key] === true;
+  }
+  for (const [key, min, labelKey, hintKey] of NUMBER_FIELDS) {
+    const raw = String(draft[key] ?? "").trim();
+    if (!INTEGER_RE.test(raw)) {
+      throw new Error(t("config.invalidInteger", { field: t(labelKey), hint: t(hintKey) }));
+    }
+    const value = Number(raw);
+    if (!Number.isSafeInteger(value) || value < min) {
+      throw new Error(t("config.invalidInteger", { field: t(labelKey), hint: t(hintKey) }));
+    }
+    config[key] = value;
+  }
+  config.plannerAllowedTools = [...new Set(
+    String(draft.plannerAllowedTools ?? "").split(/[,\n]/).map((name) => name.trim()).filter(Boolean)
+  )];
+  return config;
+}
+function setLineFor(config) {
+  return [
+    `/orchestrator config set autoReview=${config.autoReview}`,
+    `maxHandoffsPerTurn=${config.maxHandoffsPerTurn}`,
+    `frictionThreshold=${config.frictionThreshold}`,
+    `enforcePlannerReadOnly=${config.enforcePlannerReadOnly}`,
+    `maxExecutorStepsPerHandoff=${config.maxExecutorStepsPerHandoff}`,
+    `returnToPlannerOnUserMessage=${config.returnToPlannerOnUserMessage}`,
+    `plannerAllowedTools=${config.plannerAllowedTools.join(",")}`
+  ].join(" ");
+}
+function configFromReceipt(text) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error("The configuration command returned invalid JSON.");
+  }
+  if (parsed == null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("The configuration command returned an invalid object.");
+  }
+  return parsed;
+}
+function OrchestratorConfig({
+  locked,
+  onBack,
+  reportFailure,
+  runCommand,
+  t
+}) {
+  const idBase = (0, import_react.useId)();
+  const firstFieldRef = (0, import_react.useRef)(null);
+  const [initial, setInitial] = (0, import_react.useState)(null);
+  const [draft, setDraft] = (0, import_react.useState)(null);
+  const [loading, setLoading] = (0, import_react.useState)(true);
+  const [loadError, setLoadError] = (0, import_react.useState)(null);
+  const [saving, setSaving] = (0, import_react.useState)(false);
+  const [actionError, setActionError] = (0, import_react.useState)(null);
+  const [notice, setNotice] = (0, import_react.useState)(null);
+  const [attempt, setAttempt] = (0, import_react.useState)(0);
+  (0, import_react.useEffect)(() => {
+    let alive = true;
+    setLoading(true);
+    setLoadError(null);
+    Promise.resolve().then(() => runCommand("/orchestrator config")).then((outcome) => {
+      if (!outcome?.ok) throw new Error(outcome?.text || t("error.unknown"));
+      const config = configFromReceipt(outcome.text ?? "");
+      if (!alive) return;
+      setInitial(config);
+      setDraft(configToDraft(config));
+    }).catch((error) => {
+      if (alive) setLoadError(messageOf(error));
+    }).finally(() => {
+      if (alive) setLoading(false);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [attempt]);
+  (0, import_react.useEffect)(() => {
+    if (!loading && draft != null) firstFieldRef.current?.focus();
+  }, [loading]);
+  const busy = saving || loading || locked;
+  const fieldDisabled = busy;
+  let nextConfig = null;
+  let validationError = null;
+  if (draft != null) {
+    try {
+      nextConfig = parseConfig(draft, t);
+    } catch (error) {
+      validationError = messageOf(error);
+    }
+  }
+  const dirty = initial != null && nextConfig != null && JSON.stringify(nextConfig) !== JSON.stringify(initial);
+  function updateField(key, value) {
+    setNotice(null);
+    setActionError(null);
+    setDraft((previous) => ({ ...previous, [key]: value }));
+  }
+  async function save() {
+    if (busy) return;
+    if (validationError != null) {
+      setActionError(validationError);
+      return;
+    }
+    if (!dirty) return;
+    setSaving(true);
+    setNotice(null);
+    setActionError(null);
+    try {
+      const outcome = await runCommand(setLineFor(nextConfig));
+      if (!outcome?.ok) throw new Error(outcome?.text || t("error.unknown"));
+      const saved = configFromReceipt(outcome.text ?? "");
+      setInitial(saved);
+      setDraft(configToDraft(saved));
+      setNotice(t("config.saved"));
+    } catch (error) {
+      const message = t("config.saveFailed", { message: messageOf(error) });
+      setActionError(message);
+      if (typeof reportFailure === "function") reportFailure(message);
+    } finally {
+      setSaving(false);
+    }
+  }
+  async function reset() {
+    if (busy) return;
+    setSaving(true);
+    setNotice(null);
+    setActionError(null);
+    try {
+      const outcome = await runCommand("/orchestrator config reset");
+      if (!outcome?.ok) throw new Error(outcome?.text || t("error.unknown"));
+      const restored = configFromReceipt(outcome.text ?? "");
+      setInitial(restored);
+      setDraft(configToDraft(restored));
+      setNotice(t("config.resetDone"));
+    } catch (error) {
+      const message = t("config.saveFailed", { message: messageOf(error) });
+      setActionError(message);
+      if (typeof reportFailure === "function") reportFailure(message);
+    } finally {
+      setSaving(false);
+    }
+  }
+  function onSubmit(event) {
+    event.preventDefault();
+    void save();
+  }
+  return /* @__PURE__ */ h(Fragment2, null, /* @__PURE__ */ h("div", { className: "dsh-orch-configHead" }, /* @__PURE__ */ h("button", { type: "button", className: "dsh-orch-back", onClick: onBack }, "\u2190 ", t("config.back")), /* @__PURE__ */ h("span", { className: "dsh-orch-pickerTitle" }, t("config.title"))), loading && /* @__PURE__ */ h("p", { className: "dsh-orch-loading", role: "status" }, t("config.loading")), !loading && loadError != null && /* @__PURE__ */ h("div", { className: "dsh-orch-callout", "data-tone": "error", role: "alert" }, /* @__PURE__ */ h("span", { className: "dsh-orch-errorText" }, t("config.loadFailed", { message: loadError })), /* @__PURE__ */ h(
+    "button",
+    {
+      type: "button",
+      className: "dsh-orch-retry",
+      disabled: busy,
+      onClick: () => {
+        setAttempt((value) => value + 1);
+      }
+    },
+    t("config.retry")
+  )), !loading && loadError == null && draft != null && /* @__PURE__ */ h("form", { className: "dsh-orch-configForm", onSubmit }, /* @__PURE__ */ h("p", { className: "dsh-orch-hint" }, t("config.reloadNotice")), BOOLEAN_FIELDS.map(([key, labelKey, hintKey], index) => {
+    const id = `${idBase}-${key}`;
+    return /* @__PURE__ */ h("label", { key, className: "dsh-orch-configCheck", htmlFor: id }, /* @__PURE__ */ h(
+      "input",
+      {
+        id,
+        ref: index === 0 ? firstFieldRef : void 0,
+        type: "checkbox",
+        checked: draft[key] === true,
+        disabled: fieldDisabled,
+        onChange: (event) => updateField(key, event.target.checked)
+      }
+    ), /* @__PURE__ */ h("span", { className: "dsh-orch-configCheckText" }, /* @__PURE__ */ h("span", { className: "dsh-orch-configLabel" }, t(labelKey)), /* @__PURE__ */ h("span", { className: "dsh-orch-configHint" }, t(hintKey))));
+  }), NUMBER_FIELDS.map(([key, min, labelKey, hintKey]) => {
+    const id = `${idBase}-${key}`;
+    return /* @__PURE__ */ h("div", { key, className: "dsh-orch-configField" }, /* @__PURE__ */ h("label", { className: "dsh-orch-configLabel", htmlFor: id }, t(labelKey)), /* @__PURE__ */ h(
+      "input",
+      {
+        id,
+        className: "dsh-orch-configInput",
+        type: "number",
+        inputMode: "numeric",
+        min,
+        step: "1",
+        value: draft[key],
+        disabled: fieldDisabled,
+        "aria-describedby": `${id}-hint`,
+        onChange: (event) => updateField(key, event.target.value)
+      }
+    ), /* @__PURE__ */ h("span", { id: `${id}-hint`, className: "dsh-orch-configHint" }, t(hintKey)));
+  }), /* @__PURE__ */ h("div", { className: "dsh-orch-configField" }, /* @__PURE__ */ h("label", { className: "dsh-orch-configLabel", htmlFor: `${idBase}-plannerAllowedTools` }, t("config.allowedTools")), /* @__PURE__ */ h(
+    "input",
+    {
+      id: `${idBase}-plannerAllowedTools`,
+      className: "dsh-orch-configInput",
+      type: "text",
+      value: draft.plannerAllowedTools,
+      disabled: fieldDisabled,
+      spellCheck: false,
+      "aria-describedby": `${idBase}-plannerAllowedTools-hint`,
+      placeholder: t("config.allowedToolsPlaceholder"),
+      onChange: (event) => updateField("plannerAllowedTools", event.target.value)
+    }
+  ), /* @__PURE__ */ h("span", { id: `${idBase}-plannerAllowedTools-hint`, className: "dsh-orch-configHint" }, t("config.allowedToolsHint"))), validationError != null && /* @__PURE__ */ h("p", { className: "dsh-orch-callout", "data-tone": "error", role: "alert" }, validationError), actionError != null && /* @__PURE__ */ h("p", { className: "dsh-orch-callout", "data-tone": "error", role: "alert" }, actionError), notice != null && /* @__PURE__ */ h("p", { className: "dsh-orch-callout", "data-tone": "success", role: "status" }, notice), /* @__PURE__ */ h("div", { className: "dsh-orch-actions" }, /* @__PURE__ */ h(
+    "button",
+    {
+      type: "submit",
+      className: "dsh-orch-primary",
+      disabled: fieldDisabled || saving || !dirty || validationError != null
+    },
+    saving ? t("config.saving") : t("config.save")
+  ), /* @__PURE__ */ h(
+    "button",
+    {
+      type: "button",
+      className: "dsh-orch-secondary",
+      disabled: fieldDisabled || saving,
+      onClick: () => {
+        void reset();
+      }
+    },
+    t("config.reset")
+  ))));
+}
+
 // src/client/OrchestratorPane.jsx
 var EMPTY_GROUPS = [];
 var EMPTY_FAILURES = [];
 var TABBABLE_SELECTOR = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"]):not([disabled])';
-function messageOf(error) {
+function messageOf2(error) {
   return error instanceof Error ? error.message : String(error);
 }
 function routesKey(planner, executor) {
@@ -462,34 +792,37 @@ function PaneBody({
 }) {
   const view = useProjection("orchestrator");
   const modelSelection = useProjection("modelSelection");
-  const directory = (0, import_react.useSyncExternalStore)(
+  const directory = (0, import_react2.useSyncExternalStore)(
     modelStore.subscribe,
     modelStore.getSnapshot,
     modelStore.getSnapshot
   );
-  const [draft, setDraft] = (0, import_react.useState)(null);
-  const [picker, setPicker] = (0, import_react.useState)(null);
-  const [query, setQuery] = (0, import_react.useState)("");
-  const [pendingAction, setPendingAction] = (0, import_react.useState)(null);
-  const [localError, setLocalError] = (0, import_react.useState)(null);
-  const [localNotice, setLocalNotice] = (0, import_react.useState)(null);
-  const [initialLoadError, setInitialLoadError] = (0, import_react.useState)(null);
-  const [retryError, setRetryError] = (0, import_react.useState)(null);
-  const [refreshedCatalog, setRefreshedCatalog] = (0, import_react.useState)(null);
-  const [refreshing, setRefreshing] = (0, import_react.useState)(false);
+  const [draft, setDraft] = (0, import_react2.useState)(null);
+  const [picker, setPicker] = (0, import_react2.useState)(null);
+  const [query, setQuery] = (0, import_react2.useState)("");
+  const [pendingAction, setPendingAction] = (0, import_react2.useState)(null);
+  const [localError, setLocalError] = (0, import_react2.useState)(null);
+  const [localNotice, setLocalNotice] = (0, import_react2.useState)(null);
+  const [initialLoadError, setInitialLoadError] = (0, import_react2.useState)(null);
+  const [retryError, setRetryError] = (0, import_react2.useState)(null);
+  const [refreshedCatalog, setRefreshedCatalog] = (0, import_react2.useState)(null);
+  const [refreshing, setRefreshing] = (0, import_react2.useState)(false);
+  const [configOpen, setConfigOpen] = (0, import_react2.useState)(false);
   const localLoadError = retryError ?? initialLoadError;
-  const rootRef = (0, import_react.useRef)(null);
-  const plannerRowRef = (0, import_react.useRef)(null);
-  const executorRowRef = (0, import_react.useRef)(null);
-  const searchRef = (0, import_react.useRef)(null);
-  const pendingFocusRef = (0, import_react.useRef)(null);
-  const didFocusRef = (0, import_react.useRef)(false);
-  const initializedRef = (0, import_react.useRef)(false);
-  const resumeFocusRef = (0, import_react.useRef)(null);
-  const wasBusyRef = (0, import_react.useRef)(false);
-  const directoryRef = (0, import_react.useRef)(null);
-  const savedRoutesRef = (0, import_react.useRef)(null);
-  const previousViewRef = (0, import_react.useRef)(view);
+  const rootRef = (0, import_react2.useRef)(null);
+  const plannerRowRef = (0, import_react2.useRef)(null);
+  const executorRowRef = (0, import_react2.useRef)(null);
+  const searchRef = (0, import_react2.useRef)(null);
+  const pendingFocusRef = (0, import_react2.useRef)(null);
+  const didFocusRef = (0, import_react2.useRef)(false);
+  const initializedRef = (0, import_react2.useRef)(false);
+  const resumeFocusRef = (0, import_react2.useRef)(null);
+  const wasBusyRef = (0, import_react2.useRef)(false);
+  const directoryRef = (0, import_react2.useRef)(null);
+  const savedRoutesRef = (0, import_react2.useRef)(null);
+  const previousViewRef = (0, import_react2.useRef)(view);
+  const configButtonRef = (0, import_react2.useRef)(null);
+  const wasConfigOpenRef = (0, import_react2.useRef)(false);
   directoryRef.current = directory;
   const directoryGroups = directory?.groups ?? EMPTY_GROUPS;
   const directoryFailures = directory?.failures ?? EMPTY_FAILURES;
@@ -498,29 +831,29 @@ function PaneBody({
   const failures = freshCatalog?.failures ?? directoryFailures;
   const catalogStatus = freshCatalog != null ? "ready" : directory?.status ?? "idle";
   const catalogError = freshCatalog != null ? null : directory?.error ?? null;
-  const lookup = (0, import_react.useMemo)(() => buildModelLookup(groups), [groups]);
+  const lookup = (0, import_react2.useMemo)(() => buildModelLookup(groups), [groups]);
   const busy = pendingAction !== null || refreshing;
   const viewStatus = view == null ? null : statusOf(view, t);
   const paused = Boolean(view?.enabled && (view.halted || view.suspended));
-  (0, import_react.useEffect)(() => {
+  (0, import_react2.useEffect)(() => {
     let alive = true;
     try {
       Promise.resolve(modelStore.load()).catch((error) => {
-        if (alive) setInitialLoadError(messageOf(error));
+        if (alive) setInitialLoadError(messageOf2(error));
       });
     } catch (error) {
-      if (alive) setInitialLoadError(messageOf(error));
+      if (alive) setInitialLoadError(messageOf2(error));
     }
     return () => {
       alive = false;
     };
   }, [sessionId]);
-  (0, import_react.useEffect)(() => {
+  (0, import_react2.useEffect)(() => {
     if (initialLoadError != null && directory?.status === "ready" && directory?.error == null) {
       setInitialLoadError(null);
     }
   }, [initialLoadError, directory?.status, directory?.error]);
-  (0, import_react.useEffect)(() => {
+  (0, import_react2.useEffect)(() => {
     if (initializedRef.current || draft !== null || view == null) return;
     if (view.planner != null || view.executor != null) {
       initializedRef.current = true;
@@ -545,7 +878,7 @@ function PaneBody({
     initializedRef.current = true;
     setDraft({ planner: planner2, executor: null });
   }, [view, modelSelection, directory, localLoadError, draft]);
-  (0, import_react.useEffect)(() => {
+  (0, import_react2.useEffect)(() => {
     if (view == null) return;
     const nextKey = routesKey(view.planner, view.executor);
     if (savedRoutesRef.current === null) {
@@ -562,7 +895,7 @@ function PaneBody({
       });
     }
   }, [view, draft]);
-  (0, import_react.useEffect)(() => {
+  (0, import_react2.useEffect)(() => {
     const root = rootRef.current;
     if (root == null) return;
     if (!didFocusRef.current) {
@@ -586,7 +919,7 @@ function PaneBody({
     const first = root.querySelector("[data-orch-option]:not(:disabled)");
     (chosen ?? first)?.focus();
   }, [picker, draft]);
-  (0, import_react.useEffect)(() => {
+  (0, import_react2.useEffect)(() => {
     if (busy) {
       wasBusyRef.current = true;
       return;
@@ -604,7 +937,7 @@ function PaneBody({
     const fallback = root.querySelector("[data-orch-nav]:not(:disabled)") ?? root.querySelector("button:not(:disabled), input:not(:disabled)");
     fallback?.focus();
   }, [busy]);
-  (0, import_react.useEffect)(() => {
+  (0, import_react2.useEffect)(() => {
     const previousView = previousViewRef.current;
     previousViewRef.current = view;
     if (previousView === view || wasBusyRef.current) return;
@@ -615,6 +948,10 @@ function PaneBody({
     const fallback = root.querySelector("[data-orch-nav]:not(:disabled)") ?? root.querySelector("button:not(:disabled), input:not(:disabled)");
     fallback?.focus();
   }, [view]);
+  (0, import_react2.useEffect)(() => {
+    if (wasConfigOpenRef.current && !configOpen) configButtonRef.current?.focus();
+    wasConfigOpenRef.current = configOpen;
+  }, [configOpen]);
   function openPicker(role) {
     if (locked || busy) return;
     pendingFocusRef.current = role;
@@ -690,7 +1027,7 @@ function PaneBody({
       });
       setInitialLoadError(null);
     } catch (error) {
-      setRetryError(messageOf(error));
+      setRetryError(messageOf2(error));
     } finally {
       setRefreshing(false);
     }
@@ -709,7 +1046,7 @@ function PaneBody({
       setLocalNotice(receipt.length > 0 ? receipt : null);
       return true;
     } catch (error) {
-      const text = t("error.command", { message: messageOf(error) });
+      const text = t("error.command", { message: messageOf2(error) });
       setLocalError(text);
       reportFailure(text);
       return false;
@@ -763,6 +1100,12 @@ function PaneBody({
       tabbables[index2]?.focus();
       return;
     }
+    if (event.key === "Escape" && configOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      setConfigOpen(false);
+      return;
+    }
     if (event.key === "Escape" && picker != null) {
       event.preventDefault();
       event.stopPropagation();
@@ -770,6 +1113,7 @@ function PaneBody({
       else closePicker(picker.role);
       return;
     }
+    if (configOpen) return;
     if ((event.key === "Home" || event.key === "End") && (event.target?.tagName === "INPUT" || event.target?.tagName === "TEXTAREA" || event.target?.isContentEditable === true)) {
       return;
     }
@@ -859,7 +1203,20 @@ function PaneBody({
         onClick: turnOff
       },
       pendingAction === "off" ? t("action.working") : t("action.off")
-    )), view.enabled && /* @__PURE__ */ h("p", { className: "dsh-orch-promptOnly" }, view.enforcePlannerReadOnly === false ? t("pane.promptOnly") : t("pane.guardOn")));
+    )), /* @__PURE__ */ h(
+      "button",
+      {
+        ref: configButtonRef,
+        type: "button",
+        className: "dsh-orch-configLink",
+        "data-orch-nav": "",
+        disabled: locked || busy,
+        onClick: () => {
+          setConfigOpen(true);
+        }
+      },
+      t("config.open")
+    ), view.enabled && /* @__PURE__ */ h("p", { className: "dsh-orch-promptOnly" }, view.enforcePlannerReadOnly === false ? t("pane.promptOnly") : t("pane.guardOn")));
   }
   function renderModelPicker(currentPicker) {
     const role = currentPicker.role;
@@ -976,7 +1333,18 @@ function PaneBody({
       );
     })));
   }
-  return /* @__PURE__ */ h(Fragment2, null, /* @__PURE__ */ h(Style, null), /* @__PURE__ */ h("div", { ref: rootRef, className: "dsh-orch-pane", onKeyDown: onPaneKeyDown }, view != null && /* @__PURE__ */ h("div", { className: "dsh-orch-paneHead" }, /* @__PURE__ */ h("span", { className: "dsh-orch-paneTitle" }, t("title")), viewStatus != null && /* @__PURE__ */ h("span", { className: "dsh-orch-badge", "data-tone": viewStatus.tone, title: viewStatus.label, role: "status" }, /* @__PURE__ */ h("span", { className: "dsh-orch-badgeDot", "aria-hidden": "true" }), /* @__PURE__ */ h("span", null, viewStatus.label))), view == null || draft == null ? /* @__PURE__ */ h("p", { className: "dsh-orch-loading", role: "status" }, t("loading")) : picker == null ? renderMain() : picker.stage === "model" ? renderModelPicker(picker) : renderEffortPicker(picker)));
+  return /* @__PURE__ */ h(Fragment2, null, /* @__PURE__ */ h(Style, null), /* @__PURE__ */ h("div", { ref: rootRef, className: "dsh-orch-pane", onKeyDown: onPaneKeyDown }, view != null && /* @__PURE__ */ h("div", { className: "dsh-orch-paneHead" }, /* @__PURE__ */ h("span", { className: "dsh-orch-paneTitle" }, t("title")), viewStatus != null && /* @__PURE__ */ h("span", { className: "dsh-orch-badge", "data-tone": viewStatus.tone, title: viewStatus.label, role: "status" }, /* @__PURE__ */ h("span", { className: "dsh-orch-badgeDot", "aria-hidden": "true" }), /* @__PURE__ */ h("span", null, viewStatus.label))), configOpen ? /* @__PURE__ */ h(
+    OrchestratorConfig,
+    {
+      locked,
+      t,
+      reportFailure,
+      runCommand,
+      onBack: () => {
+        setConfigOpen(false);
+      }
+    }
+  ) : view == null || draft == null ? /* @__PURE__ */ h("p", { className: "dsh-orch-loading", role: "status" }, t("loading")) : picker == null ? renderMain() : picker.stage === "model" ? renderModelPicker(picker) : renderEffortPicker(picker)));
 }
 
 // src/client/OrchestratorSummary.jsx
